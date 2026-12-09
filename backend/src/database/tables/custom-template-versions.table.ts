@@ -13,6 +13,7 @@ export class CustomTemplateVersion extends Model<
   InferCreationAttributes<CustomTemplateVersion, { omit: 'createdAt' }>
 > {
   declare id: CreationOptional<string>;
+  declare clientId: CreationOptional<string>;
   declare customTemplateId: string;
   declare versionNumber: number;
   declare schemaVersion: number;
@@ -34,6 +35,7 @@ export function initializeCustomTemplateVersionTable(sequelize: Sequelize): type
   CustomTemplateVersion.init(
     {
       id: { type: DataTypes.BIGINT.UNSIGNED, autoIncrement: true, primaryKey: true },
+      clientId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: false, field: 'client_id' },
       customTemplateId: {
         type: DataTypes.BIGINT.UNSIGNED,
         allowNull: false,

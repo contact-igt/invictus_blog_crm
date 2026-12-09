@@ -7,6 +7,10 @@ import '../modules/auth/index.js';
 import '../modules/media/media.model.js';
 
 async function main() {
+  if (!env.ENABLE_MEDIA_DESTRUCTIVE_JOBS) {
+    logger.warn('Media trash purge is disabled by ENABLE_MEDIA_DESTRUCTIVE_JOBS=false');
+    return;
+  }
   const service = createMediaService();
   const result = await service.purgeExpiredTrashedMediaAssets({ batchSize: env.MEDIA_TRASH_PURGE_BATCH_SIZE });
   logger.info(result, 'Media trash purge completed');

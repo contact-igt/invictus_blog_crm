@@ -9,8 +9,8 @@ const environment = process.env.NODE_ENV === 'test' ? 'test' : appStage === 'pro
 const selected = {
   DB_HOST: stageValue('DB_HOST', '127.0.0.1'),
   DB_PORT: stageValue('DB_PORT', '3306'),
-  DB_NAME: stageValue('DB_NAME', 'pixel_eye_blog_db'),
-  DB_USER: stageValue('DB_USER', 'pixel_eye_blog'),
+  DB_NAME: stageValue('DB_NAME'),
+  DB_USER: stageValue('DB_USER'),
   DB_PASSWORD: stageValue('DB_PASSWORD')
 };
 
@@ -36,6 +36,6 @@ const shared = {
 
 module.exports = {
   development: shared,
-  test: { ...shared, database: process.env.DB_TEST_NAME || 'pixel_eye_blog_test' },
+  test: { ...shared, database: process.env.DB_TEST_NAME || '' },
   production: shared
 };

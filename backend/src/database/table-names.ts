@@ -2,6 +2,8 @@ export const tableNames = {
   SYSTEM_SETTINGS: 'system_settings',
   MEDIA_ASSETS: 'media_assets',
   ADMIN_USERS: 'admin_users',
+  CLIENTS: 'clients',
+  ADMIN_USER_CLIENTS: 'admin_user_clients',
   ADMIN_SESSIONS: 'admin_sessions',
   AUDIT_LOGS: 'audit_logs',
   BLOGS: 'blogs',

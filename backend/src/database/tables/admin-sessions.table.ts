@@ -13,6 +13,7 @@ import type { AdminUser } from './admin-users.table.js';
 
 export class AdminSession extends Model<InferAttributes<AdminSession>, InferCreationAttributes<AdminSession>> {
   declare id: CreationOptional<string>;
+  declare clientId: string | null;
   declare adminUserId: ForeignKey<AdminUser['id']>;
   declare refreshTokenHash: string;
   declare sessionFamilyId: string | null;
@@ -39,6 +40,7 @@ export function initializeAdminSessionTable(sequelize: Sequelize): typeof AdminS
   AdminSession.init(
     {
       id: { type: DataTypes.BIGINT.UNSIGNED, autoIncrement: true, primaryKey: true },
+      clientId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: true, field: 'client_id' },
       adminUserId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: false, field: 'admin_user_id' },
       refreshTokenHash: { type: DataTypes.STRING(255), allowNull: false, unique: true, field: 'refresh_token_hash' },
       sessionFamilyId: { type: DataTypes.STRING(36), allowNull: true, field: 'session_family_id' },

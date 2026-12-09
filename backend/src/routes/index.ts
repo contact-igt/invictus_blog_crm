@@ -11,12 +11,16 @@ import { createCustomTemplateRouter } from '../modules/custom-templates/custom-t
 import { createDashboardRouter } from '../modules/dashboard/dashboard.routes.js';
 import { createPublicNewsletterRouter } from '../modules/newsletters/public-newsletter.routes.js';
 import { createAdminNewsletterRouter } from '../modules/newsletters/admin-newsletter.routes.js';
+import { env } from '../config/environment.js';
 
 export function createApiRouter(databaseCheck: DatabaseCheck): Router {
   const router = Router();
   router.use('/health', createHealthRouter(databaseCheck));
   router.use('/auth', createAdminAuthRouter());
   router.use('/admin/auth', createAdminAuthRouter());
+  // Phase 1 has tenant columns but not tenant authentication or query scoping.
+  // Never expose legacy single-tenant data routes until Phase 2 enables them.
+  if (!env.ENABLE_TENANT_LEGACY_ROUTES) return router;
   router.use('/dashboard', createDashboardRouter());
   router.use('/media', createMediaRouter());
   router.use('/blogs', createBlogRouter());

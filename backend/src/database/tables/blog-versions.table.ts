@@ -28,6 +28,7 @@ export class BlogVersion extends Model<
   InferCreationAttributes<BlogVersion, { omit: 'createdAt' }>
 > {
   declare id: CreationOptional<string>;
+  declare clientId: CreationOptional<string>;
   declare blogId: string;
   declare versionNumber: number;
   declare versionType: BlogVersionType;
@@ -61,6 +62,7 @@ export function initializeBlogVersionTable(sequelize: Sequelize): typeof BlogVer
   BlogVersion.init(
     {
       id: { type: DataTypes.BIGINT.UNSIGNED, autoIncrement: true, primaryKey: true },
+      clientId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: false, field: 'client_id' },
       blogId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: false, field: 'blog_id', references: { model: tableNames.BLOGS, key: 'id' }, onDelete: 'CASCADE', onUpdate: 'CASCADE' },
       versionNumber: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, field: 'version_number' },
       versionType: { type: DataTypes.STRING(40), allowNull: false, field: 'version_type' },
@@ -124,6 +126,7 @@ export function initializeBlogVersionTable(sequelize: Sequelize): typeof BlogVer
       createdAt: 'created_at',
       updatedAt: false,
       indexes: [
+        { name: 'ux_blog_versions_number', fields: ['blog_id', 'version_number'], unique: true },
         { name: 'idx_blog_versions_blog_id', fields: ['blog_id'] },
         { name: 'idx_blog_versions_template', fields: ['template_key', 'template_version'] },
         { name: 'idx_blog_versions_version_type', fields: ['version_type'] },

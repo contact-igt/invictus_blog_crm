@@ -17,7 +17,8 @@ export const mediaUploadLimitsBytes: Record<MediaPurpose, number> = {
 
 export const mediaUploadBodySchema = z.object({
   purpose: z.enum(mediaPurposes),
-  client_id: z.string().regex(/^\d+$/).optional(),
+  // Browser supplied upload IDs are idempotency keys, never tenant identity.
+  upload_idempotency_key: z.string().regex(/^\d+$/).optional(),
   alt_text: z.string().trim().max(255).optional()
 });
 

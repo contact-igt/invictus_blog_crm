@@ -25,7 +25,8 @@ export interface MediaVariantRecord {
 
 export class MediaAsset extends Model<InferAttributes<MediaAsset>, InferCreationAttributes<MediaAsset>> {
   declare id: CreationOptional<string>;
-  declare clientId: string | null;
+  declare clientId: CreationOptional<string>;
+  declare uploadIdempotencyKey: string | null;
   declare storageProvider: CreationOptional<MediaProvider>;
   declare bucketName: string | null;
   declare provider: CreationOptional<MediaProvider>;
@@ -74,7 +75,8 @@ export function initializeMediaAssetTable(sequelize: Sequelize): typeof MediaAss
   MediaAsset.init(
     {
       id: { type: DataTypes.BIGINT.UNSIGNED, autoIncrement: true, primaryKey: true },
-      clientId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: true, field: 'client_id' },
+      clientId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: false, field: 'client_id' },
+      uploadIdempotencyKey: { type: DataTypes.BIGINT.UNSIGNED, allowNull: true, field: 'upload_idempotency_key' },
       storageProvider: { type: DataTypes.STRING(40), allowNull: false, defaultValue: 'cloudflare_r2', field: 'storage_provider' },
       bucketName: { type: DataTypes.STRING(255), allowNull: true, field: 'bucket_name' },
       provider: { type: DataTypes.STRING(40), allowNull: false, defaultValue: 'cloudflare_r2' },
@@ -124,7 +126,7 @@ export function initializeMediaAssetTable(sequelize: Sequelize): typeof MediaAss
       paranoid: true,
       deletedAt: 'deleted_at',
       indexes: [
-        { name: 'ux_media_assets_uploader_client_id', unique: true, fields: ['uploaded_by', 'client_id'] },
+        { name: 'ux_media_assets_client_uploader_idempotency', unique: true, fields: ['client_id', 'uploaded_by', 'upload_idempotency_key'] },
         { name: 'idx_media_assets_storage_provider', fields: ['storage_provider'] },
         { name: 'idx_media_assets_provider_asset_id', fields: ['provider', 'provider_asset_id'] },
         { name: 'idx_media_assets_original_object_key', fields: ['original_object_key'] },

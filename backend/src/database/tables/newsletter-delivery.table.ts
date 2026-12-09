@@ -12,6 +12,7 @@ export type DeliveryStatus = 'pending' | 'processing' | 'sent' | 'retry_pending'
 
 export class NewsletterDelivery extends Model<InferAttributes<NewsletterDelivery>, InferCreationAttributes<NewsletterDelivery>> {
   declare id: CreationOptional<string>;
+  declare clientId: CreationOptional<string>;
   declare campaignId: string;
   declare subscriberId: string;
   declare status: CreationOptional<DeliveryStatus>;
@@ -40,6 +41,7 @@ export function initializeNewsletterDeliveryTable(sequelize: Sequelize): typeof 
   NewsletterDelivery.init(
     {
       id: { type: DataTypes.BIGINT.UNSIGNED, autoIncrement: true, primaryKey: true },
+      clientId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: false, field: 'client_id' },
       campaignId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: false, field: 'campaign_id', references: { model: tableNames.NEWSLETTER_CAMPAIGNS, key: 'id' }, onDelete: 'CASCADE', onUpdate: 'CASCADE' },
       subscriberId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: false, field: 'subscriber_id', references: { model: tableNames.NEWSLETTER_SUBSCRIBERS, key: 'id' }, onDelete: 'CASCADE', onUpdate: 'CASCADE' },
       status: { type: DataTypes.STRING(40), allowNull: false, defaultValue: 'pending' },

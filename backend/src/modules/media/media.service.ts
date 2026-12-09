@@ -374,9 +374,9 @@ export function createMediaService(dependencies: MediaServiceDependencies = {}) 
       const mediaObjectId = randomUUID();
       const uploadedKeys: string[] = [];
       const config = getR2Configuration();
-      const idempotencyWhere = input.body.client_id && input.body.uploaded_by
-        ? { clientId: input.body.client_id, uploadedBy: input.body.uploaded_by }
-        : null;
+      // Tenant context will be injected by Phase 2 authentication, never accepted
+      // from a browser request. This route remains disabled during Phase 1.
+      const idempotencyWhere = null;
 
       if (idempotencyWhere && repository.findOne) {
         const existing = await repository.findOne({ where: idempotencyWhere });
@@ -425,7 +425,8 @@ export function createMediaService(dependencies: MediaServiceDependencies = {}) 
 
         return await transactionRunner(async (transaction) => {
           const createValues = {
-            clientId: input.body.client_id ?? null,
+            clientId: null,
+            uploadIdempotencyKey: input.body.upload_idempotency_key ?? null,
             storageProvider,
             bucketName: config.bucketName,
             provider: storageProvider,

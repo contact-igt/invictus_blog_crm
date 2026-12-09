@@ -16,6 +16,7 @@ export class AuditLog extends Model<
   InferCreationAttributes<AuditLog, { omit: 'createdAt' }>
 > {
   declare id: CreationOptional<string>;
+  declare clientId: string | null;
   declare adminUserId: ForeignKey<AdminUser['id']> | null;
   declare action: string;
   declare entityType: string | null;
@@ -35,6 +36,7 @@ export function initializeAuditLogTable(sequelize: Sequelize): typeof AuditLog {
   AuditLog.init(
     {
       id: { type: DataTypes.BIGINT.UNSIGNED, autoIncrement: true, primaryKey: true },
+      clientId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: true, field: 'client_id' },
       adminUserId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: true, field: 'admin_user_id' },
       action: { type: DataTypes.STRING(100), allowNull: false },
       entityType: { type: DataTypes.STRING(100), allowNull: true, field: 'entity_type' },

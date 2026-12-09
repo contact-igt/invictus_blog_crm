@@ -1,0 +1,9 @@
+# Phase 1 tenant transition
+
+Legacy content, media, blog, template, newsletter, and settings routes are fail-closed while `ENABLE_TENANT_LEGACY_ROUTES=false`. Phase 2 must derive a validated `client_id` from authenticated membership or an explicitly selected Super Admin workspace, add that scope to every read and write, and validate cross-record ownership before each relationship write.
+
+`media_assets.client_id` is now the internal tenant foreign key. The former browser field named `client_id` is renamed to `upload_idempotency_key`; it is only an optional idempotency value and must never select a tenant. The frontend must stop sending `client_id` for upload ownership. Public settings must return only `publicTenantSettingKeys`; secrets never belong in `system_settings` public responses.
+
+The migration adds tenant-leading lookup indexes and tenant-local business uniqueness. Required parent links use composite tenant-aware foreign keys. Circular and nullable pointers (blog draft/published version, featured media, template version) keep their single-column SET NULL foreign keys and are guarded by BEFORE INSERT/UPDATE triggers (MariaDB cascades do not fire triggers, which is what lets SET NULL work). Phase 2 must still scope every query and validate ownership in the application transaction.
+
+MySQL DDL is not transactional. Before applying the migration, verify the configured host and database name with a read-only connection, confirm this is the authorized empty Invictus database, and take a disposable backup/snapshot. The migration's inventory guard requires the exact 14 historical application tables plus the metadata table (`sequelizemeta` on MariaDB) and empty tenant-owned tables. If a migration step fails, stop and inspect the exact partially applied schema before retrying; do not run the down migration against populated tenant data.

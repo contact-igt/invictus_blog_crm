@@ -670,6 +670,8 @@ export function createBlogService() {
       assertPublish(actor);
       if (!/^\d+$/.test(id)) throw new ApiError(400, 'Blog ID is invalid');
       return sequelize.transaction(async (transaction) => {
+        // Serialize version-number allocation for concurrent publishers.
+        await Blog.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
         const blog = await Blog.findByPk(id, { include: includeBlog(), transaction });
         if (!blog) throw new ApiError(404, 'Blog was not found');
         if (blog.status === 'trashed') throw new ApiError(409, 'Trashed blogs cannot be published');

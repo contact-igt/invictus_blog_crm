@@ -12,6 +12,7 @@ export type SubscriberStatus = 'pending' | 'subscribed' | 'unsubscribed';
 
 export class NewsletterSubscriber extends Model<InferAttributes<NewsletterSubscriber>, InferCreationAttributes<NewsletterSubscriber>> {
   declare id: CreationOptional<string>;
+  declare clientId: CreationOptional<string>;
   declare email: string;
   declare normalizedEmail: string;
   declare status: CreationOptional<SubscriberStatus>;
@@ -50,8 +51,9 @@ export function initializeNewsletterSubscriberTable(sequelize: Sequelize): typeo
   NewsletterSubscriber.init(
     {
       id: { type: DataTypes.BIGINT.UNSIGNED, autoIncrement: true, primaryKey: true },
+      clientId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: false, field: 'client_id' },
       email: { type: DataTypes.STRING(255), allowNull: false },
-      normalizedEmail: { type: DataTypes.STRING(255), allowNull: false, field: 'normalized_email', unique: true },
+      normalizedEmail: { type: DataTypes.STRING(255), allowNull: false, field: 'normalized_email' },
       status: { type: DataTypes.STRING(40), allowNull: false, defaultValue: 'pending' },
       verificationTokenHash: { type: DataTypes.STRING(255), allowNull: true, field: 'verification_token_hash' },
       verificationExpiresAt: { type: DataTypes.DATE, allowNull: true, field: 'verification_expires_at' },
@@ -82,7 +84,7 @@ export function initializeNewsletterSubscriberTable(sequelize: Sequelize): typeo
       underscored: true,
       timestamps: true,
       indexes: [
-        { name: 'idx_newsletter_subscribers_normalized_email', fields: ['normalized_email'], unique: true },
+        { name: 'ux_newsletter_subscribers_client_email', fields: ['client_id', 'normalized_email'], unique: true },
         { name: 'idx_newsletter_subscribers_status', fields: ['status'] },
         { name: 'idx_newsletter_subscribers_created_at', fields: ['created_at'] },
         { name: 'idx_newsletter_subscribers_verified_at', fields: ['verified_at'] },
