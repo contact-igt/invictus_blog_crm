@@ -11,6 +11,8 @@ import { createCustomTemplateRouter } from '../modules/custom-templates/custom-t
 import { createDashboardRouter } from '../modules/dashboard/dashboard.routes.js';
 import { createPublicNewsletterRouter } from '../modules/newsletters/public-newsletter.routes.js';
 import { createAdminNewsletterRouter } from '../modules/newsletters/admin-newsletter.routes.js';
+import { createPlatformRouter } from '../modules/platform/platform.routes.js';
+import { createWorkspaceRouter } from '../modules/admin/tenant/workspace.routes.js';
 import { env } from '../config/environment.js';
 
 export function createApiRouter(databaseCheck: DatabaseCheck): Router {
@@ -18,6 +20,9 @@ export function createApiRouter(databaseCheck: DatabaseCheck): Router {
   router.use('/health', createHealthRouter(databaseCheck));
   router.use('/auth', createAdminAuthRouter());
   router.use('/admin/auth', createAdminAuthRouter());
+  // Phase 2: only these explicitly verified routes are enabled. Everything below stays fail-closed.
+  router.use('/platform', createPlatformRouter());
+  router.use('/workspace', createWorkspaceRouter());
   // Phase 1 has tenant columns but not tenant authentication or query scoping.
   // Never expose legacy single-tenant data routes until Phase 2 enables them.
   if (!env.ENABLE_TENANT_LEGACY_ROUTES) return router;

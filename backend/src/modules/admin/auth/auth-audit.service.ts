@@ -10,6 +10,22 @@ export const authAuditActions = [
   'AUTH_LOGOUT',
   'AUTH_PASSWORD_CHANGED',
   'AUTH_ACCOUNT_LOCKED',
+  'AUTH_WORKSPACE_REVALIDATION_FAILED',
+  'AUTHZ_DENIED',
+  'WORKSPACE_SELECTED',
+  'WORKSPACE_SWITCHED',
+  'WORKSPACE_CLEARED',
+  'WORKSPACE_SELECTION_DENIED',
+  'CLIENT_CREATED',
+  'CLIENT_UPDATED',
+  'CLIENT_STATUS_CHANGED',
+  'ADMIN_USER_CREATED',
+  'ADMIN_USER_UPDATED',
+  'ADMIN_USER_STATUS_CHANGED',
+  'MEMBERSHIP_ASSIGNED',
+  'MEMBERSHIP_ROLE_UPDATED',
+  'MEMBERSHIP_REVOKED',
+  'PLATFORM_SUPER_ADMIN_PROVISIONED',
   'MEDIA_ASSET_UPLOADED',
   'MEDIA_ASSET_UPDATED',
   'MEDIA_MOVED_TO_TRASH',
@@ -61,6 +77,10 @@ export type AuthAuditAction = (typeof authAuditActions)[number];
 
 export interface AuditContext {
   adminUserId?: string | null;
+  // Tenant the event belongs to. Leave null/undefined for platform-level events.
+  clientId?: string | null;
+  entityType?: string | null;
+  entityId?: string | null;
   action: AuthAuditAction;
   requestId?: string | null;
   ip?: string | null;
@@ -74,6 +94,7 @@ export function hashRequestValue(value?: string | null): string | null {
 }
 
 function getAuditEntityId(context: AuditContext): string | null {
+  if (context.entityId !== undefined) return context.entityId;
   const mediaAssetId = context.metadata?.media_asset_id;
   const blogId = context.metadata?.blog_id;
   const customTemplateId = context.metadata?.custom_template_id ?? context.metadata?.new_custom_template_id;
@@ -94,8 +115,9 @@ function getAuditEntityId(context: AuditContext): string | null {
 export async function writeAuthAuditLog(context: AuditContext, transaction?: Transaction): Promise<void> {
   const payload = {
     adminUserId: context.adminUserId ?? null,
+    clientId: context.clientId ?? null,
     action: context.action,
-    entityType: context.action.startsWith('MEDIA_')
+    entityType: context.entityType !== undefined ? context.entityType : context.action.startsWith('MEDIA_')
       ? 'media_asset'
       : context.action.startsWith('BLOG_')
         ? 'blog'

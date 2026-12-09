@@ -2,7 +2,8 @@ import type { NextFunction, Request, Response } from 'express';
 import { sendSuccess } from '../../../utils/api-response.js';
 import { ApiError } from '../../../utils/api-error.js';
 import { createAuthService, type AuthService, type AuthRequestContext, withoutRefreshToken } from './auth.service.js';
-import { changePasswordSchema, loginSchema, refreshSchema } from './auth.validation.js';
+import { changePasswordSchema, loginSchema, refreshSchema, selectWorkspaceSchema } from './auth.validation.js';
+import { createWorkspaceService, type WorkspaceService } from './workspace.service.js';
 import { clearRefreshCookie, readRefreshCookie, setRefreshCookie } from './auth-cookie.service.js';
 
 function getContext(request: Request): AuthRequestContext {
@@ -13,7 +14,7 @@ function getContext(request: Request): AuthRequestContext {
   };
 }
 
-export function createAuthController(service: AuthService = createAuthService()) {
+export function createAuthController(service: AuthService = createAuthService(), workspaces: WorkspaceService = createWorkspaceService()) {
   return {
     async login(request: Request, response: Response, next: NextFunction) {
       try {
@@ -56,6 +57,34 @@ export function createAuthController(service: AuthService = createAuthService())
       try {
         if (!request.authenticatedAdmin) throw new ApiError(401, 'Authentication is required');
         return sendSuccess(response, 'Authenticated admin profile', await service.getCurrentAdmin(request.authenticatedAdmin));
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    async listWorkspaces(request: Request, response: Response, next: NextFunction) {
+      try {
+        if (!request.authenticatedAdmin) throw new ApiError(401, 'Authentication is required');
+        return sendSuccess(response, 'Authorized workspaces', await workspaces.list(request.authenticatedAdmin));
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    async selectWorkspace(request: Request, response: Response, next: NextFunction) {
+      try {
+        if (!request.authenticatedAdmin) throw new ApiError(401, 'Authentication is required');
+        const body = selectWorkspaceSchema.parse(request.body);
+        return sendSuccess(response, 'Workspace selected', await workspaces.select(request.authenticatedAdmin, body.client_public_id, getContext(request)));
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    async clearWorkspace(request: Request, response: Response, next: NextFunction) {
+      try {
+        if (!request.authenticatedAdmin) throw new ApiError(401, 'Authentication is required');
+        return sendSuccess(response, 'Workspace cleared', await workspaces.clear(request.authenticatedAdmin, getContext(request)));
       } catch (error) {
         next(error);
       }

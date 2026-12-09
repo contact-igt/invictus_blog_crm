@@ -107,3 +107,21 @@ export async function enforceMaxActiveSessionFamilies(adminUserId: string, curre
 
   return totalRevoked;
 }
+
+/** Revokes every session of a user (deactivation, password change). */
+export async function revokeAllSessionsForUser(adminUserId: string, transaction?: Transaction): Promise<number> {
+  const now = new Date();
+  const [count] = await AdminSession.update({ revokedAt: now }, { where: { adminUserId, revokedAt: { [Op.is]: null } }, transaction });
+  return count;
+}
+
+/** Drops the stored workspace from live sessions so a revoked membership cannot be resurrected by a refresh. */
+export async function clearWorkspaceForUserClient(adminUserId: string, clientId: string, transaction?: Transaction): Promise<number> {
+  const [count] = await AdminSession.update({ clientId: null }, { where: { adminUserId, clientId, revokedAt: { [Op.is]: null } }, transaction });
+  return count;
+}
+
+export async function clearWorkspaceForClient(clientId: string, transaction?: Transaction): Promise<number> {
+  const [count] = await AdminSession.update({ clientId: null }, { where: { clientId, revokedAt: { [Op.is]: null } }, transaction });
+  return count;
+}

@@ -18,6 +18,7 @@
     "db:migrate": "sequelize-cli db:migrate",
     "db:migrate:undo": "sequelize-cli db:migrate:undo",
     "db:seed": "sequelize-cli db:seed:all",
+    "admin:setup-super-admin": "tsx src/scripts/setup-super-admin.ts",
     "db:reset": "tsx src/scripts/reset-database.ts",
     "verify:integrations": "tsx src/scripts/verify-integrations.ts",
     "auth:sessions:cleanup": "tsx src/scripts/cleanup-auth-sessions.ts",

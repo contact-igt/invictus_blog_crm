@@ -9,6 +9,7 @@ import { generateRefreshToken, getRefreshTokenExpiry, hashRefreshToken } from '.
 import { hashRequestValue, writeAuthAuditLog, type AuditContext } from './auth-audit.service.js';
 import { enforceMaxActiveSessionFamilies, revokeSessionFamily } from './auth-session-lifecycle.service.js';
 import type { ChangePasswordInput, LoginInput, RefreshInput } from './auth.validation.js';
+import { describeWorkspaceState, pickInitialWorkspaceClientId, revalidateWorkspaceClientId } from './workspace.service.js';
 
 export interface AuthRequestContext {
   requestId?: string;
@@ -20,14 +21,17 @@ export interface AuthenticatedAdmin {
   id: string;
   name: string;
   email: string;
+  /** Platform role only. Tenant roles come from memberships and are never encoded here. */
   role: AdminUserRole;
   sessionId: string;
+  passwordChangeRequired: boolean;
 }
 
 interface TokenPairInput {
   adminUser: AdminUser;
   session: AdminSession;
   refreshToken: string;
+  workspace: Awaited<ReturnType<typeof describeWorkspaceState>>;
 }
 
 function toSafeAdmin(adminUser: AdminUser, sessionId: string): AuthenticatedAdmin {
@@ -36,7 +40,8 @@ function toSafeAdmin(adminUser: AdminUser, sessionId: string): AuthenticatedAdmi
     name: adminUser.name,
     email: adminUser.email,
     role: adminUser.role,
-    sessionId
+    sessionId,
+    passwordChangeRequired: adminUser.passwordChangedAt === null
   };
 }
 
@@ -51,7 +56,8 @@ function buildTokenResponse(input: TokenPairInput) {
       token_type: 'access'
     }),
     refresh_token: input.refreshToken,
-    token_type: 'Bearer' as const
+    token_type: 'Bearer' as const,
+    workspace: input.workspace
   };
 }
 
@@ -59,7 +65,8 @@ function withoutRefreshToken(tokenResponse: ReturnType<typeof buildTokenResponse
   return {
     admin: tokenResponse.admin,
     access_token: tokenResponse.access_token,
-    token_type: tokenResponse.token_type
+    token_type: tokenResponse.token_type,
+    workspace: tokenResponse.workspace
   };
 }
 
@@ -67,10 +74,11 @@ function isLocked(adminUser: AdminUser, now = new Date()): boolean {
   return Boolean(adminUser.lockedUntil && adminUser.lockedUntil > now);
 }
 
-async function audit(action: AuditContext['action'], context: AuthRequestContext, adminUserId?: string | null, metadata?: Record<string, unknown>) {
+async function audit(action: AuditContext['action'], context: AuthRequestContext, adminUserId?: string | null, metadata?: Record<string, unknown>, clientId?: string | null) {
   await writeAuthAuditLog({
     action,
     adminUserId: adminUserId ?? null,
+    clientId: clientId ?? null,
     requestId: context.requestId,
     ip: context.ip,
     userAgent: context.userAgent,
@@ -114,8 +122,10 @@ export function createAuthService() {
 
       const refreshToken = generateRefreshToken();
       const sessionFamilyId = randomUUID();
+      const initialClientId = await pickInitialWorkspaceClientId(adminUser);
       const session = await AdminSession.create({
         adminUserId: adminUser.id,
+        clientId: initialClientId,
         sessionFamilyId,
         refreshTokenHash: hashRefreshToken(refreshToken),
         expiresAt: getRefreshTokenExpiry(env.REFRESH_TOKEN_EXPIRES_IN_DAYS),
@@ -128,8 +138,8 @@ export function createAuthService() {
       });
       await adminUser.update({ failedLoginAttempts: 0, lockedUntil: null, lastLoginAt: new Date() });
       const revokedSessionCount = await enforceMaxActiveSessionFamilies(String(adminUser.id), session);
-      await audit('AUTH_LOGIN_SUCCESS', context, String(adminUser.id), { session_id: String(session.id), session_family_id: sessionFamilyId, revoked_session_count: revokedSessionCount });
-      return buildTokenResponse({ adminUser, session, refreshToken });
+      await audit('AUTH_LOGIN_SUCCESS', context, String(adminUser.id), { session_id: String(session.id), session_family_id: sessionFamilyId, revoked_session_count: revokedSessionCount }, initialClientId);
+      return buildTokenResponse({ adminUser, session, refreshToken, workspace: await describeWorkspaceState(adminUser, session) });
     },
 
     async refresh(input: RefreshInput, context: AuthRequestContext = {}) {
@@ -158,10 +168,17 @@ export function createAuthService() {
         throw new ApiError(403, 'Admin account is not active');
       }
 
+      // A refresh can only carry a workspace forward if it is still authorized right now.
+      const workspaceCheck = await revalidateWorkspaceClientId(session.adminUser, session.clientId ? String(session.clientId) : null, String(session.id));
+      if (workspaceCheck.dropped) {
+        await audit('AUTH_WORKSPACE_REVALIDATION_FAILED', context, String(session.adminUserId), { previous_client_id: String(session.clientId) }, String(session.clientId));
+      }
+
       const refreshToken = generateRefreshToken();
       const sessionFamilyId = session.sessionFamilyId ?? randomUUID();
       const replacement = await AdminSession.create({
         adminUserId: session.adminUserId,
+        clientId: workspaceCheck.clientId,
         sessionFamilyId,
         refreshTokenHash: hashRefreshToken(refreshToken),
         expiresAt: getRefreshTokenExpiry(env.REFRESH_TOKEN_EXPIRES_IN_DAYS),
@@ -173,8 +190,8 @@ export function createAuthService() {
         lastUsedAt: new Date()
       });
       await session.update({ revokedAt: new Date(), replacedBySessionId: replacement.id, lastUsedAt: new Date() });
-      await audit('AUTH_REFRESH_SUCCESS', context, String(session.adminUserId), { session_id: String(replacement.id), session_family_id: sessionFamilyId, parent_session_id: String(session.id) });
-      return buildTokenResponse({ adminUser: session.adminUser, session: replacement, refreshToken });
+      await audit('AUTH_REFRESH_SUCCESS', context, String(session.adminUserId), { session_id: String(replacement.id), session_family_id: sessionFamilyId, parent_session_id: String(session.id) }, workspaceCheck.clientId);
+      return buildTokenResponse({ adminUser: session.adminUser, session: replacement, refreshToken, workspace: await describeWorkspaceState(session.adminUser, replacement) });
     },
 
     async logout(sessionId: string, context: AuthRequestContext = {}) {
@@ -199,13 +216,16 @@ export function createAuthService() {
     async getCurrentAdmin(admin: AuthenticatedAdmin) {
       const adminUser = await AdminUser.findByPk(admin.id);
       if (!adminUser || adminUser.status !== 'active') throw new ApiError(401, 'Authentication is required');
+      const session = await AdminSession.findByPk(admin.sessionId);
       return {
+        workspace: await describeWorkspaceState(adminUser, { id: admin.sessionId, clientId: session?.clientId ? String(session.clientId) : null }),
         admin: {
           id: String(adminUser.id),
           name: adminUser.name,
           email: adminUser.email,
           role: adminUser.role,
           status: adminUser.status,
+          password_change_required: adminUser.passwordChangedAt === null,
           last_login_at: adminUser.lastLoginAt,
           created_at: adminUser.createdAt
         }
