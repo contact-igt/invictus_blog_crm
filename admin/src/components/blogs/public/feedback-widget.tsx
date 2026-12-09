@@ -2,13 +2,15 @@
 
 import { useState } from 'react';
 import { ThumbsUp, ThumbsDown } from 'lucide-react';
+import { submitPublicBlogFeedback } from '@/services/public-blog.service';
 
 interface FeedbackWidgetProps {
+  clientPublicId: string;
   slug: string;
   onSubmit?: (response: 'yes' | 'no') => void;
 }
 
-export function FeedbackWidget({ slug, onSubmit }: FeedbackWidgetProps) {
+export function FeedbackWidget({ clientPublicId, slug, onSubmit }: FeedbackWidgetProps) {
   const [response, setResponse] = useState<'yes' | 'no' | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -19,16 +21,7 @@ export function FeedbackWidget({ slug, onSubmit }: FeedbackWidgetProps) {
       setLoading(true);
       setError(null);
 
-      const res = await fetch(`/api/v1/public/blogs/${encodeURIComponent(slug)}/feedback`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ response: value }),
-        credentials: 'include'
-      });
-
-      if (!res.ok) {
-        throw new Error('Failed to submit feedback');
-      }
+      await submitPublicBlogFeedback(clientPublicId, slug, value);
 
       setResponse(value);
       setSubmitted(true);

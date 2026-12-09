@@ -2,7 +2,7 @@ import { DataTypes, Model, type CreationOptional, type InferAttributes, type Inf
 import { tableNames } from '../table-names.js';
 
 // Only these tenant settings may be exposed by a future public settings route.
-export const publicTenantSettingKeys = new Set(['logo_media_id', 'favicon_media_id', 'primary_theme_colour', 'secondary_theme_colour', 'appearance', 'blog_display_title', 'blog_description', 'website_url', 'public_contact_information', 'newsletter_sender_display_name']);
+export const publicTenantSettingKeys = new Set(['client_display_name', 'logo_media_id', 'favicon_media_id', 'primary_theme_colour', 'secondary_theme_colour', 'appearance', 'blog_display_title', 'blog_description', 'website_url', 'public_contact_information']);
 
 export class SystemSetting extends Model<InferAttributes<SystemSetting>, InferCreationAttributes<SystemSetting>> {
   declare id: CreationOptional<string>;

@@ -80,6 +80,8 @@ const environmentSchema = z.object({
   JWT_ACCESS_EXPIRES_IN: z.string().regex(/^\d+[smhd]$/).default('15m'),
   JWT_ISSUER: z.string().min(1).default('invictus-blog-crm-api'),
   JWT_AUDIENCE: z.string().min(1).default('invictus-blog-crm-admin'),
+  // Name of the HttpOnly refresh cookie. Override it (with a different API port/host) to run an isolated instance beside another.
+  REFRESH_COOKIE_NAME: z.string().regex(/^[A-Za-z0-9_]{3,64}$/).default('pe_refresh_token'),
   REFRESH_TOKEN_EXPIRES_IN_DAYS: z.coerce.number().int().positive().max(90).default(30),
   AUTH_MAX_FAILED_ATTEMPTS: z.coerce.number().int().positive().max(20).default(5),
   AUTH_LOCK_MINUTES: z.coerce.number().int().positive().max(1440).default(15),

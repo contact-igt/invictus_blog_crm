@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { configureTestEnvironment, createTestDatabaseGuard } from './helpers/test-database.js';
 import request from 'supertest';
 import type { Express } from 'express';
 
@@ -13,6 +14,7 @@ type Json = any;
 interface Login { token: string; refresh: string; body: Json }
 interface Person { id: string; email: string; password: string }
 
+const guard = createTestDatabaseGuard();
 (enabled ? describe : describe.skip)('tenant authentication and authorization (synthetic fixtures)', () => {
   let app: Express;
   let prefix: string;
@@ -67,10 +69,12 @@ interface Person { id: string; email: string; password: string }
   }
 
   beforeAll(async () => {
-    process.loadEnvFile('.env');
+    configureTestEnvironment();
+    await guard.verify();
+    await guard.reset();
     process.env.AUTH_MAX_FAILED_ATTEMPTS = '20';
     const { env } = await import('../src/config/environment.js');
-    if (env.APP_STAGE !== 'local' || env.DB_NAME !== 'invictus_blog_crm' || !['localhost', '127.0.0.1'].includes(env.DB_HOST)) throw new Error('Refusing to run against an unexpected database');
+    if (env.DB_NAME !== 'invictus_blog_crm_test') throw new Error('Refusing to run against anything but the isolated test database');
     prefix = env.API_PREFIX;
     ({ sequelize } = await import('../src/config/database.js'));
     models = {
@@ -95,12 +99,12 @@ interface Person { id: string; email: string; password: string }
   }, 60_000);
 
   afterAll(async () => {
-    if (!sequelize) return;
-    await sequelize.query('SET FOREIGN_KEY_CHECKS = 0');
-    for (const table of tables) await sequelize.query(`DELETE FROM \`${table}\``);
-    await sequelize.query('SET FOREIGN_KEY_CHECKS = 1');
-    for (const table of tables) expect(await count(table), `${table} must be empty afterwards`).toBe(0);
-    await sequelize.close();
+    try {
+      if (guard.verified) await guard.reset();
+    } finally {
+      await sequelize?.close();
+      await guard.close();
+    }
   });
 
   it('provisions the Super Admin idempotently without elevating or overwriting', async () => {
@@ -346,7 +350,8 @@ interface Person { id: string; email: string; password: string }
     const row = await models.Client.findOne({ where: { clientSlug: slug } });
     expect(row.status).toBe('pending');
     const rows = await models.SystemSetting.findAll({ where: { clientId: String(row.id) }, raw: true });
-    expect(rows).toHaveLength(2);
+    expect(rows.map((r: Json) => r.settingKey)).toEqual(expect.arrayContaining(['blog_display_title', 'internal_note', 'primary_theme_colour', 'secondary_theme_colour', 'appearance']));
+    expect(rows).toHaveLength(5); // two supplied + the neutral brand defaults
     expect(rows.find((r: Json) => r.settingKey === 'internal_note').isPublic).toBeFalsy();
 
     const failSlug = `rollback-${tag}`;
@@ -357,6 +362,124 @@ interface Person { id: string; email: string; password: string }
     expect(failed.status).toBe(500);
     expect(await models.Client.count({ where: { clientSlug: failSlug } })).toBe(0);
     expect(await models.AuditLog.count({ where: { action: 'CLIENT_CREATED' } })).toBe(auditsBefore);
+  });
+
+  it('onboards a client with its first Client Admin in one transaction (automatic and manual passwords)', async () => {
+    const s = (await login(S.email, S.password)).token;
+    const slug = `onboard-${tag}`;
+    const email = `owner-${tag}@example.invalid`;
+    const created = await request(app).post(api('/platform/clients')).set(auth(s)).send({ client_name: 'Onboarded Client', client_slug: slug, initial_status: 'active', website_url: 'https://onboard.example.com', administrator: { name: 'Owner', email, password_method: 'automatic' } });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const temp = created.body.data.administrator.temporary_password as string;
+    expect(temp.length).toBeGreaterThanOrEqual(20);
+    const client = await models.Client.findOne({ where: { clientSlug: slug } });
+    expect(client.publicId).toMatch(/^[0-9a-f-]{36}$/);
+    const user = await models.AdminUser.findOne({ where: { email } });
+    expect(user.passwordHash).not.toContain(temp);
+    expect(user.passwordChangedAt).toBeNull();
+    const membership = await models.AdminUserClient.findOne({ where: { adminUserId: String(user.id), clientId: String(client.id) } });
+    expect(membership.role).toBe('client_admin');
+    const keys = (await models.SystemSetting.findAll({ where: { clientId: String(client.id) }, raw: true })).map((r: Json) => r.settingKey);
+    expect(keys).toEqual(expect.arrayContaining(['primary_theme_colour', 'secondary_theme_colour', 'appearance', 'website_url']));
+    // First login is forced to change the password; the temporary password is never returned again.
+    const first = await login(email, temp);
+    expect(first.body.admin.passwordChangeRequired).toBe(true);
+    expect((await context(first.token)).body.data.code).toBe('PASSWORD_CHANGE_REQUIRED');
+    expect(JSON.stringify((await request(app).get(api(`/platform/clients/${client.publicId}`)).set(auth(s))).body)).not.toContain(temp);
+    expect(JSON.stringify(await models.AuditLog.findAll({ raw: true }))).not.toContain(temp);
+
+    // Duplicate email: 409 and nothing from the second attempt is persisted.
+    const dupSlug = `onboard-dup-${tag}`;
+    const users = await models.AdminUser.count();
+    const dup = await request(app).post(api('/platform/clients')).set(auth(s)).send({ client_name: 'Dup', client_slug: dupSlug, administrator: { name: 'Owner', email: email.toUpperCase(), password_method: 'automatic' } });
+    expect(dup.status).toBe(409);
+    expect(await models.Client.count({ where: { clientSlug: dupSlug } })).toBe(0);
+    expect(await models.AdminUser.count()).toBe(users);
+    expect((await request(app).post(api('/platform/clients')).set(auth(s)).send({ client_name: 'Again', client_slug: slug })).status).toBe(409);
+
+    // Manual password: accepted and usable immediately (no forced change); a short one is rejected.
+    const manual = 'Manual-Pass-123456';
+    const mEmail = `m-${tag}@example.invalid`;
+    const m = await request(app).post(api('/platform/clients')).set(auth(s)).send({ client_name: 'Manual', client_slug: `manual-${tag}`, administrator: { name: 'M', email: mEmail, password_method: 'manual', password: manual } });
+    expect(m.status, JSON.stringify(m.body)).toBe(201);
+    expect((await login(mEmail, manual)).body.admin.passwordChangeRequired).toBe(false);
+    expect((await request(app).post(api('/platform/clients')).set(auth(s)).send({ client_name: 'Short', client_slug: `short-${tag}`, administrator: { name: 'S', email: `s-${tag}@example.invalid`, password_method: 'manual', password: 'short' } })).status).toBe(422);
+  });
+
+  it('simplified onboarding: any tenant role, generated unique slug, immediate login without a forced reset', async () => {
+    const s = (await login(S.email, S.password)).token;
+    const roles = ['client_admin', 'editor', 'author', 'viewer'] as const;
+    const slugs: string[] = [];
+    for (const role of roles) {
+      const email = `${role}-${tag}@example.invalid`;
+      const response = await request(app).post(api('/platform/clients')).set(auth(s)).send({
+        client_name: 'Simple Co & Sons', initial_status: 'active',
+        administrator: { name: `Owner ${role}`, email, role, password_method: 'manual', password: PASSWORD }
+      });
+      expect(response.status, JSON.stringify(response.body)).toBe(201);
+      // The chosen password is never echoed and no temporary credential is produced.
+      expect(JSON.stringify(response.body)).not.toContain(PASSWORD);
+      expect(response.body.data.administrator.temporary_password).toBeUndefined();
+      expect(response.body.data.administrator.role).toBe(role);
+      const pid = response.body.data.client.public_id as string;
+      slugs.push(response.body.data.client.client_slug);
+      expect(response.body.data.client.status).toBe('active');
+      // Immediate login with the entered credentials: no password-change gate, workspace auto-selected with the chosen role.
+      const first = await login(email, PASSWORD);
+      expect(first.body.admin.passwordChangeRequired).toBe(false);
+      const ctx = await context(first.token);
+      expect(ctx.status, JSON.stringify(ctx.body)).toBe(200);
+      expect(ctx.body.data.client.public_id).toBe(pid);
+      expect(ctx.body.data.tenant_role).toBe(role);
+      // Role isolation: the new account cannot reach the platform API.
+      expect((await request(app).get(api('/platform/clients')).set(auth(first.token))).status).toBe(403);
+    }
+    // Generated slugs are unique and safe: simple-co-sons, simple-co-sons-2, ...
+    expect(new Set(slugs).size).toBe(4);
+    expect(slugs[0]).toBe('simple-co-sons');
+    expect(slugs[1]).toBe('simple-co-sons-2');
+    expect(slugs.every((x) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(x))).toBe(true);
+    // Duplicate emails are rejected and leave no partial company behind.
+    const before = await models.Client.count();
+    const dup = await request(app).post(api('/platform/clients')).set(auth(s)).send({ client_name: 'Dup Co', initial_status: 'active', administrator: { name: 'D', email: `viewer-${tag}@example.invalid`, password_method: 'manual', password: PASSWORD } });
+    expect(dup.status).toBe(409);
+    expect(await models.Client.count()).toBe(before);
+    // An explicit slug that is taken is still a conflict; invalid roles and short passwords are validation errors.
+    expect((await request(app).post(api('/platform/clients')).set(auth(s)).send({ client_name: 'X', client_slug: slugs[0], initial_status: 'active' })).status).toBe(409);
+    expect((await request(app).post(api('/platform/clients')).set(auth(s)).send({ client_name: 'Y', administrator: { name: 'Y', email: `y-${tag}@example.invalid`, role: 'super_admin', password_method: 'manual', password: PASSWORD } })).status).toBe(422);
+    expect((await request(app).post(api('/platform/clients')).set(auth(s)).send({ client_name: 'Z', administrator: { name: 'Z', email: `z-${tag}@example.invalid`, password_method: 'manual', password: 'short' } })).status).toBe(422);
+    // Non-latin names fall back to a safe slug.
+    const odd = await request(app).post(api('/platform/clients')).set(auth(s)).send({ client_name: '日本語', initial_status: 'active' });
+    expect(odd.status).toBe(201);
+    expect(odd.body.data.client.client_slug).toBe('client');
+  });
+
+  it('creates a user with a chosen password under an existing company (no forced reset) and keeps recovery forcing a change', async () => {
+    const s = (await login(S.email, S.password)).token;
+    const email = `direct-${tag}@example.invalid`;
+    const created = await request(app).post(api('/platform/users')).set(auth(s)).send({ name: 'Direct User', email, password: PASSWORD, memberships: [{ client_public_id: A.pid, role: 'author' }] });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    expect(JSON.stringify(created.body)).not.toContain(PASSWORD);
+    expect(created.body.data.temporary_password).toBeUndefined();
+    const first = await login(email, PASSWORD);
+    expect(first.body.admin.passwordChangeRequired).toBe(false);
+    const ctx = await context(first.token);
+    expect(ctx.status).toBe(200);
+    expect(ctx.body.data.client.public_id).toBe(A.pid);
+    expect(ctx.body.data.tenant_role).toBe('author');
+    // Duplicate email, weak password and unknown company are rejected.
+    expect((await request(app).post(api('/platform/users')).set(auth(s)).send({ name: 'Dup', email: email.toUpperCase(), password: PASSWORD, memberships: [{ client_public_id: A.pid, role: 'viewer' }] })).status).toBe(409);
+    expect((await request(app).post(api('/platform/users')).set(auth(s)).send({ name: 'W', email: `w-${tag}@example.invalid`, password: 'short', memberships: [] })).status).toBe(422);
+    expect((await request(app).post(api('/platform/users')).set(auth(s)).send({ name: 'N', email: `n-${tag}@example.invalid`, password: PASSWORD, memberships: [{ client_public_id: '00000000-0000-4000-8000-000000000000', role: 'viewer' }] })).status).toBe(404);
+    expect(await models.AdminUser.count({ where: { email: `n-${tag}@example.invalid` } })).toBe(0);
+    // Without a password the legacy temporary-password flow is unchanged (forced change).
+    const legacy = await request(app).post(api('/platform/users')).set(auth(s)).send({ name: 'Legacy', email: `legacy-${tag}@example.invalid`, memberships: [{ client_public_id: A.pid, role: 'viewer' }] });
+    expect(legacy.status).toBe(201);
+    expect((await login(`legacy-${tag}@example.invalid`, legacy.body.data.temporary_password)).body.admin.passwordChangeRequired).toBe(true);
+    // Administrative recovery still forces a password change, even for an account that never had to change it.
+    const recovered = await request(app).post(api(`/platform/users/${created.body.data.user.id}/password-recovery`)).set(auth(s)).send({});
+    expect(recovered.status, JSON.stringify(recovered.body)).toBe(200);
+    expect((await login(email, recovered.body.data.temporary_password)).body.admin.passwordChangeRequired).toBe(true);
   });
 
   it('never exposes password material and never audits secrets', async () => {
@@ -383,10 +506,10 @@ interface Person { id: string; email: string; password: string }
     expect(byAction('AUTH_LOGIN_SUCCESS').some((r: Json) => r.clientId !== null)).toBe(true);
   });
 
-  it('keeps unconverted business routes disabled even for an authenticated Super Admin with a workspace', async () => {
+  it('keeps legacy unscoped business routes unmounted even for an authenticated Super Admin with a workspace', async () => {
     const s = await login(S.email, S.password);
     await select(s.token, A.pid);
-    for (const path of ['/blogs', '/media', '/templates', '/custom-templates', '/dashboard', '/admin/newsletter/subscribers', '/public/blogs']) {
+    for (const path of ['/admin/blogs', '/admin/media', '/subscribers', '/campaigns', '/settings-legacy']) {
       expect((await request(app).get(api(path)).set(auth(s.token))).status, path).toBe(404);
     }
   });

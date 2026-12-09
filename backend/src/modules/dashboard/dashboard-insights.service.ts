@@ -2,11 +2,11 @@ import { Op } from 'sequelize';
 import { Blog } from '../blogs/blog.model.js';
 import { BlogFeedback } from '../blogs/blog-feedback.model.js';
 import { MediaAsset } from '../media/media.model.js';
+import { AdminUser, AuditLog } from '../auth/index.js';
+import { readWorkerHealth } from '../newsletters/newsletter-worker-health.js';
 import { NewsletterCampaign } from '../newsletters/newsletter-campaign.model.js';
 import { NewsletterDelivery } from '../newsletters/newsletter-delivery.model.js';
 import { NewsletterSubscriber } from '../newsletters/newsletter-subscriber.model.js';
-import { readWorkerHealth } from '../newsletters/newsletter-worker-health.js';
-import { AdminUser, AuditLog } from '../auth/index.js';
 import { logger } from '../../config/logger.js';
 
 export interface DashboardInsights {
@@ -62,15 +62,13 @@ export function createEmptyDashboardInsights(): DashboardInsights {
   };
 }
 
-export async function getDashboardInsights(): Promise<DashboardInsights> {
+export async function getDashboardInsights(clientId: string): Promise<DashboardInsights> {
   const now = new Date();
   const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
   const monthAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-  const visibleCampaign = { deletedAt: null };
+  const visibleCampaign = { clientId, deletedAt: null };
 
   const [
-    unpublished,
-    failedDeletionCount,
     subscribersTotal,
     subscribersSubscribed,
     subscribersPending,
@@ -87,6 +85,9 @@ export async function getDashboardInsights(): Promise<DashboardInsights> {
     deliveriesRetryPending,
     deliveriesFailed,
     deliveriesUncertain,
+    recentCampaignRows,
+    unpublished,
+    failedDeletionCount,
     feedbackYes,
     feedbackNo,
     publishedLast7Days,
@@ -95,36 +96,42 @@ export async function getDashboardInsights(): Promise<DashboardInsights> {
     createdLast30Days,
     uploadedLast7Days,
     missingAltRows,
-    recentCampaignRows,
     recentAuditRows
   ] = await Promise.all([
-    Blog.count({ where: { status: 'unpublished' } }),
-    MediaAsset.count({ where: { status: 'delete_failed' } }),
-    NewsletterSubscriber.count(),
-    NewsletterSubscriber.count({ where: { status: 'subscribed' } }),
-    NewsletterSubscriber.count({ where: { status: 'pending' } }),
-    NewsletterSubscriber.count({ where: { status: 'unsubscribed' } }),
+    NewsletterSubscriber.count({ where: { clientId, deletedAt: null } }),
+    NewsletterSubscriber.count({ where: { clientId, deletedAt: null, status: 'subscribed' } }),
+    NewsletterSubscriber.count({ where: { clientId, deletedAt: null, status: 'pending' } }),
+    NewsletterSubscriber.count({ where: { clientId, deletedAt: null, status: 'unsubscribed' } }),
     NewsletterCampaign.count({ where: visibleCampaign }),
     NewsletterCampaign.count({ where: { ...visibleCampaign, status: 'draft' } }),
     NewsletterCampaign.count({ where: { ...visibleCampaign, status: { [Op.in]: ['queued', 'sending'] } } }),
     NewsletterCampaign.count({ where: { ...visibleCampaign, status: 'completed' } }),
     NewsletterCampaign.count({ where: { ...visibleCampaign, status: 'paused' } }),
     NewsletterCampaign.count({ where: { ...visibleCampaign, status: { [Op.in]: ['failed', 'partially_failed'] } } }),
-    NewsletterDelivery.count({ where: { status: 'pending' } }),
-    NewsletterDelivery.count({ where: { status: 'processing' } }),
-    NewsletterDelivery.count({ where: { status: 'sent' } }),
-    NewsletterDelivery.count({ where: { status: 'retry_pending' } }),
-    NewsletterDelivery.count({ where: { status: 'failed' } }),
-    NewsletterDelivery.count({ where: { status: 'uncertain' } }),
-    BlogFeedback.count({ where: { response: 'yes' } }),
-    BlogFeedback.count({ where: { response: 'no' } }),
-    Blog.count({ where: { status: 'published', publishedAt: { [Op.gte]: weekAgo } } }),
-    Blog.count({ where: { status: 'published', publishedAt: { [Op.gte]: monthAgo } } }),
-    Blog.count({ where: { createdAt: { [Op.gte]: weekAgo } } }),
-    Blog.count({ where: { createdAt: { [Op.gte]: monthAgo } } }),
-    MediaAsset.count({ where: { status: 'active', createdAt: { [Op.gte]: weekAgo } } }),
+    NewsletterDelivery.count({ where: { clientId, status: 'pending' } }),
+    NewsletterDelivery.count({ where: { clientId, status: 'processing' } }),
+    NewsletterDelivery.count({ where: { clientId, status: 'sent' } }),
+    NewsletterDelivery.count({ where: { clientId, status: 'retry_pending' } }),
+    NewsletterDelivery.count({ where: { clientId, status: 'failed' } }),
+    NewsletterDelivery.count({ where: { clientId, status: 'uncertain' } }),
+    NewsletterCampaign.findAll({
+      where: visibleCampaign,
+      limit: 5,
+      order: [['updatedAt', 'DESC']],
+      attributes: ['id', 'subject', 'status', 'totalRecipients', 'sentCount', 'failedCount', 'updatedAt']
+    }),
+    Blog.count({ where: { clientId, status: 'unpublished' } }),
+    MediaAsset.count({ where: { clientId, status: 'delete_failed' } }),
+    BlogFeedback.count({ where: { clientId, response: 'yes' } }),
+    BlogFeedback.count({ where: { clientId, response: 'no' } }),
+    Blog.count({ where: { clientId, status: 'published', publishedAt: { [Op.gte]: weekAgo } } }),
+    Blog.count({ where: { clientId, status: 'published', publishedAt: { [Op.gte]: monthAgo } } }),
+    Blog.count({ where: { clientId, createdAt: { [Op.gte]: weekAgo } } }),
+    Blog.count({ where: { clientId, createdAt: { [Op.gte]: monthAgo } } }),
+    MediaAsset.count({ where: { clientId, status: 'active', createdAt: { [Op.gte]: weekAgo } } }),
     MediaAsset.findAll({
       where: {
+        clientId,
         status: 'active',
         [Op.or]: [{ altText: null }, { altText: '' }]
       },
@@ -132,13 +139,8 @@ export async function getDashboardInsights(): Promise<DashboardInsights> {
       order: [['createdAt', 'DESC']],
       attributes: ['id', 'originalFileName', 'purpose']
     }),
-    NewsletterCampaign.findAll({
-      where: visibleCampaign,
-      limit: 5,
-      order: [['updatedAt', 'DESC']],
-      attributes: ['id', 'subject', 'status', 'totalRecipients', 'sentCount', 'failedCount', 'updatedAt']
-    }),
     AuditLog.findAll({
+      where: { clientId },
       limit: 6,
       order: [['createdAt', 'DESC']],
       attributes: ['id', 'action', 'entityType', 'entityId', 'createdAt'],
@@ -149,7 +151,9 @@ export async function getDashboardInsights(): Promise<DashboardInsights> {
     })
   ]);
 
-  const worker = await readWorkerHealth();
+  // Tenants only see a coarse worker status; heartbeat/instance/SMTP diagnostics are platform-level (worker-health route).
+  const worker = createEmptyDashboardInsights().newsletter.worker;
+  try { worker.worker_status = (await readWorkerHealth()).worker_status; } catch { /* health is best effort */ }
   const feedbackTotal = feedbackYes + feedbackNo;
 
   return {
@@ -172,14 +176,7 @@ export async function getDashboardInsights(): Promise<DashboardInsights> {
     newsletter: {
       subscribers: { total: subscribersTotal, subscribed: subscribersSubscribed, pending: subscribersPending, unsubscribed: subscribersUnsubscribed },
       campaigns: { total: campaignsTotal, draft: campaignsDraft, active: campaignsActive, paused: campaignsPaused, completed: campaignsCompleted, failed: campaignsFailed },
-      deliveries: {
-        pending: deliveriesPending,
-        processing: deliveriesProcessing,
-        sent: deliveriesSent,
-        retry_pending: deliveriesRetryPending,
-        failed: deliveriesFailed,
-        uncertain: deliveriesUncertain
-      },
+      deliveries: { pending: deliveriesPending, processing: deliveriesProcessing, sent: deliveriesSent, retry_pending: deliveriesRetryPending, failed: deliveriesFailed, uncertain: deliveriesUncertain },
       worker
     },
     feedback: {

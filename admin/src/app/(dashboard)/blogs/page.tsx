@@ -19,19 +19,10 @@ import { EmptyState, Skeleton } from '@/components/ui/empty-state';
 import { ConfirmationDialog } from '@/components/ui/confirmation-dialog';
 import { Drawer } from '@/components/ui/drawer';
 import { useAuth } from '@/components/auth/auth-provider';
+import { canCreateBlog, canEditBlog, canPublishBlog, canRestoreBlog } from '@/lib/permissions';
 import { getBlog, listBlogs, listTrashedBlogs, moveBlogToTrash, publishBlog, restoreBlog, unpublishBlog } from '@/services/blog.service';
 import type { BlogDetail, BlogListItem, BlogListParams, BlogStatus } from '@/types/blog';
 
-function canCreate(role?: string) {
-  return role === 'super_admin' || role === 'editor' || role === 'author';
-}
-function canPublish(role?: string) {
-  return role === 'super_admin' || role === 'editor';
-}
-function canTrash(blog: BlogListItem, adminId?: string, role?: string) {
-  if (role === 'super_admin' || role === 'editor') return true;
-  return role === 'author' && String(blog.author?.id) === String(adminId) && blog.status !== 'published';
-}
 
 function extractParams(searchParams: URLSearchParams, isTrash: boolean): BlogListParams {
   return {
@@ -45,7 +36,7 @@ function extractParams(searchParams: URLSearchParams, isTrash: boolean): BlogLis
 }
 
 export default function BlogsPage() {
-  const { admin } = useAuth();
+  const { admin, hasCapability } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -169,7 +160,7 @@ export default function BlogsPage() {
         title="Blogs"
         description="Manage clinical articles, editorial drafts, search content, and monitor publishing status."
         action={
-          canCreate(admin?.role) && !isTrash ? (
+          canCreateBlog(hasCapability) && !isTrash ? (
             <Link href="/blogs/create">
               <Button variant="primary" size="md" className="shadow-md shadow-sky-500/10">
                 <Plus size={16} />
@@ -278,7 +269,7 @@ export default function BlogsPage() {
               : 'Get started by creating your first blog article.'
           }
           action={
-            !isTrash && canCreate(admin?.role) && !searchText
+            !isTrash && canCreateBlog(hasCapability) && !searchText
               ? {
                   label: 'Create First Blog',
                   onClick: () => router.push('/blogs/create'),
@@ -336,34 +327,34 @@ export default function BlogsPage() {
                     <Link href={'/blogs/' + blog.id + '/edit'} className="min-w-0">
                       <Button variant="outline" size="sm" className="h-10 w-full px-2">
                         <Edit size={14} aria-hidden="true" />
-                        <span>Edit</span>
+                        <span>{canEditBlog(hasCapability, admin?.role, blog, admin?.id) || canPublishBlog(hasCapability) ? 'Edit' : 'View'}</span>
                       </Button>
                     </Link>
 
-                    {canTrash(blog, admin?.id, admin?.role) ? (
+                    {canEditBlog(hasCapability, admin?.role, blog, admin?.id) ? (
                       <Button variant="outline" size="sm" className="h-10 w-full border-rose-200 px-2 text-rose-700 hover:border-rose-300 hover:bg-rose-50" onClick={() => setBlogToTrash(blog)} disabled={actionLoading}>
                         <Trash2 size={14} aria-hidden="true" />
                         <span>Delete</span>
                       </Button>
                     ) : <span aria-hidden="true" />}
 
-                    {blog.status !== 'published' && canPublish(admin?.role) ? (
+                    {blog.status !== 'published' && canPublishBlog(hasCapability) ? (
                       <Button variant="primary" size="sm" className="h-10 w-full px-2" onClick={() => void executeAction('Blog article published.', () => publishBlog(blog.id))} disabled={actionLoading}>
                         <Globe size={14} aria-hidden="true" />
                         <span>Publish</span>
                       </Button>
-                    ) : blog.status === 'published' && canPublish(admin?.role) ? (
+                    ) : blog.status === 'published' && canPublishBlog(hasCapability) ? (
                       <Button variant="outline" size="sm" className="h-10 w-full px-2" onClick={() => setBlogToUnpublish(blog)} disabled={actionLoading}>
                         <Globe size={14} aria-hidden="true" />
                         <span>Unpublish</span>
                       </Button>
                     ) : <span aria-hidden="true" />}
                   </div>
-                ) : (
+                ) : canRestoreBlog(hasCapability) ? (
                   <Button variant="primary" size="sm" className="h-10 w-full" onClick={() => setBlogToRestore(blog)} disabled={actionLoading}>
                     <ArchiveRestore size={14} aria-hidden="true" /><span>Restore article</span>
                   </Button>
-                )}
+                ) : <p className="text-center text-xs text-slate-500">Only editors can restore articles.</p>}
               </div>
             </Card>
           ))}

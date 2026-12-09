@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ subscriberFindByPk: vi.fn(), deliveryCount: vi.fn(), deliveryFindAll: vi.fn(), deliveryUpdate: vi.fn(), reconcile: vi.fn(), audit: vi.fn(), sendMail: vi.fn(), transaction: vi.fn() }));
-vi.mock('../src/modules/newsletters/newsletter-subscriber.model.js', () => ({ NewsletterSubscriber: { findByPk: mocks.subscriberFindByPk, findOne: vi.fn(), findAll: vi.fn(), count: vi.fn(), create: vi.fn() } }));
+vi.mock('../src/modules/newsletters/newsletter-subscriber.model.js', () => ({ NewsletterSubscriber: { findByPk: mocks.subscriberFindByPk, findOne: mocks.subscriberFindByPk, findAll: vi.fn(), count: vi.fn(), create: vi.fn() } }));
 vi.mock('../src/modules/newsletters/newsletter-delivery.model.js', () => ({ NewsletterDelivery: { count: mocks.deliveryCount, findAll: mocks.deliveryFindAll, update: mocks.deliveryUpdate } }));
 vi.mock('../src/modules/newsletters/newsletter-campaign.service.js', () => ({ reconcileCampaignState: mocks.reconcile }));
 vi.mock('../src/modules/admin/auth/auth-audit.service.js', () => ({ writeAuthAuditLog: mocks.audit }));
@@ -11,6 +11,8 @@ vi.mock('../src/services/integrations/mail.service.js', () => ({ isMailConfigure
 vi.mock('../src/modules/newsletters/email-templates.js', () => ({ generateVerificationEmail: () => ({ subject: 'Verify', htmlBody: '<p>Verify</p>', textBody: 'Verify' }), generateSmtpDiagnosticEmail: vi.fn() }));
 vi.mock('../src/config/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../src/config/database.js', () => ({ sequelize: { transaction: mocks.transaction } }));
+
+vi.mock('../src/modules/newsletters/newsletter-tenant.service.js', () => ({ getNewsletterTenantConfig: vi.fn(async () => ({ clientId: '7', brand: { name: 'Tenant', websiteUrl: 'https://tenant.example', logoUrl: null } })), senderMailOptions: () => ({ from: { name: 'Tenant', address: 'news@example.com' } }), tenantLink: (_c: unknown, path: string, token: string) => 'https://tenant.example' + path + '?token=' + token, tenantBlogUrl: () => 'https://tenant.example/blog/x' }));
 
 import { createAdminSubscriberController } from '../src/modules/newsletters/admin-subscriber.controller.js';
 
@@ -30,14 +32,14 @@ describe('Subscriber delete and verification actions', () => {
     const row = subscriber('subscribed'); mocks.subscriberFindByPk.mockResolvedValue(row);
     mocks.deliveryCount.mockResolvedValueOnce(0).mockResolvedValueOnce(2);
     mocks.deliveryFindAll.mockResolvedValue([{ campaignId: '9' }]); mocks.deliveryUpdate.mockResolvedValue([1]);
-    await createAdminSubscriberController().delete({ params: { id: '5' }, body: {}, authenticatedAdmin: { id: '1' } } as any, response(), vi.fn());
+    await createAdminSubscriberController().delete({ params: { id: '5' }, body: {}, authenticatedAdmin: { id: '1' }, tenantContext: { clientId: '7', clientPublicId: 'pub-7', tenantRole: 'editor' } } as any, response(), vi.fn());
     expect(mocks.deliveryUpdate).toHaveBeenCalledWith(expect.objectContaining({ status: 'cancelled' }), expect.anything());
     expect(row.update).toHaveBeenCalledWith(expect.objectContaining({ status: 'unsubscribed', deletedAt: expect.any(Date), anonymizedAt: expect.any(Date) }), expect.anything());
     expect(mocks.reconcile).toHaveBeenCalledWith('9');
   });
   it('invalidates the old pending verification token and stores a new hash', async () => {
     const row = subscriber('pending'); mocks.subscriberFindByPk.mockResolvedValue(row);
-    await createAdminSubscriberController().resendVerification({ params: { id: '5' }, authenticatedAdmin: { id: '1' } } as any, response(), vi.fn());
+    await createAdminSubscriberController().resendVerification({ params: { id: '5' }, authenticatedAdmin: { id: '1' }, tenantContext: { clientId: '7', clientPublicId: 'pub-7', tenantRole: 'editor' } } as any, response(), vi.fn());
     expect(row.update).toHaveBeenCalledWith(expect.objectContaining({ verificationTokenHash: 'hash:new-one-time-token', verificationExpiresAt: expect.any(Date) }), expect.anything());
     expect(mocks.sendMail).toHaveBeenCalledTimes(1);
     expect(row.get('status')).toBe('pending');

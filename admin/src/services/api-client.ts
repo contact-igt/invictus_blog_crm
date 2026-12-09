@@ -1,27 +1,28 @@
 import { clearAccessToken, getAccessToken, setAccessToken } from './auth-token';
 import type { ApiResponse, AuthTokenResponse } from '@/types/auth';
 import config from '@/lib/config';
+import { getActiveWorkspaceId, getWorkspaceEpoch, getWorkspaceSignal } from './workspace-store';
 
 const API_URL = config.api.base;
 const TIMEOUT_MS = 8_000;
 
-if (!API_URL) {
-  console.error("[api-client] API_URL is undefined!");
-  console.error('[api-client] ENV:', process.env.NEXT_PUBLIC_ENV);
-  console.error('[api-client] config:', config);
-}
-
 type AuthFailureHandler = () => void;
+type WorkspaceMismatchHandler = (activeWorkspaceId: string | null) => void;
+
+export const WORKSPACE_CHANGED = 'WORKSPACE_CHANGED';
 
 export interface ApiRequestOptions extends RequestInit {
   auth?: boolean;
   retryOnUnauthorized?: boolean;
   skipRefresh?: boolean;
   timeoutMs?: number;
+  /** Internal: whether the request is tenant scoped (X-Workspace-Id header + abort on workspace change). Derived from the path. */
+  tenant?: boolean;
 }
 
 let refreshPromise: Promise<string> | null = null;
 let authFailureHandler: AuthFailureHandler | null = null;
+let workspaceMismatchHandler: WorkspaceMismatchHandler | null = null;
 let refreshChannel: BroadcastChannel | null | undefined;
 let remoteRefreshPromise: Promise<string> | null = null;
 let resolveRemoteRefresh: ((token: string) => void) | null = null;
@@ -61,13 +62,22 @@ export function setAuthFailureHandler(handler: AuthFailureHandler | null): void 
   authFailureHandler = handler;
 }
 
+export function setWorkspaceMismatchHandler(handler: WorkspaceMismatchHandler | null): void {
+  workspaceMismatchHandler = handler;
+}
+
+/** Account-level routes never carry (or depend on) a workspace; everything else is tenant-scoped. */
+export function isTenantPath(path: string): boolean {
+  return !/^\/?(auth|platform|health|public)(\/|$|\?)/.test(path);
+}
+
 function getRefreshChannel(): BroadcastChannel | null {
   if (refreshChannel !== undefined) return refreshChannel;
   if (typeof BroadcastChannel === 'undefined') {
     refreshChannel = null;
     return refreshChannel;
   }
-  refreshChannel = new BroadcastChannel('pixel-eye-admin-auth');
+  refreshChannel = new BroadcastChannel('invictus-admin-auth');
   refreshChannel.onmessage = (event: MessageEvent<AuthBroadcastMessage>) => {
     const message = event.data;
     if (message.type === 'refresh-started' && !remoteRefreshPromise && !refreshPromise) {
@@ -115,6 +125,7 @@ export function broadcastLogout(): void {
 }
 
 export function resetApiClientCoordinationForTests(): void {
+  workspaceMismatchHandler = null;
   refreshPromise = null;
   remoteRefreshPromise = null;
   resolveRemoteRefresh = null;
@@ -131,7 +142,12 @@ export function buildApiUrl(path: string, baseUrl: string | undefined = API_URL)
   try {
     const parsed = new URL(baseUrl);
     if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Unsupported protocol');
-    return `${parsed.toString().replace(/\/$/, '')}/${path.replace(/^\//, '')}`;
+    const base = parsed.toString().replace(/\/+$/, '');
+    let relativePath = path.replace(/^\/+/, '');
+    if (parsed.pathname.replace(/\/+$/, '').endsWith('/api/v1')) {
+      relativePath = relativePath.replace(/^api\/v1(?:\/|$)/, '');
+    }
+    return `${base}/${relativePath}`;
   } catch {
     throw new ApiClientError('The backend API URL is invalid');
   }
@@ -141,6 +157,9 @@ function buildHeaders(init: ApiRequestOptions): Headers {
   const headers = new Headers(init.headers);
   if (!headers.has('Accept')) headers.set('Accept', 'application/json');
   if (!(init.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+
+  const workspaceId = getActiveWorkspaceId();
+  if (workspaceId && init.tenant !== false && !headers.has('X-Workspace-Id')) headers.set('X-Workspace-Id', workspaceId);
 
   const token = getAccessToken();
   if (init.auth !== false && token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`);
@@ -152,13 +171,16 @@ async function parsePayload(response: Response): Promise<Record<string, unknown>
 }
 
 async function performRequest(path: string, init: ApiRequestOptions): Promise<Response> {
+  init = { ...init, tenant: init.tenant ?? isTenantPath(path) };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), init.timeoutMs ?? TIMEOUT_MS);
   const abortFromCaller = () => controller.abort();
   init.signal?.addEventListener('abort', abortFromCaller, { once: true });
+  const workspaceSignal = init.tenant === false ? null : getWorkspaceSignal();
+  workspaceSignal?.addEventListener('abort', abortFromCaller, { once: true });
 
   try {
-    const { auth: _auth, retryOnUnauthorized: _retry, skipRefresh: _skip, timeoutMs: _timeout, ...requestInit } = init;
+    const { auth: _auth, retryOnUnauthorized: _retry, skipRefresh: _skip, timeoutMs: _timeout, tenant: _tenant, ...requestInit } = init;
     return await fetch(buildApiUrl(path), {
       ...requestInit,
       cache: init.cache ?? 'no-store',
@@ -169,6 +191,7 @@ async function performRequest(path: string, init: ApiRequestOptions): Promise<Re
   } finally {
     clearTimeout(timer);
     init.signal?.removeEventListener('abort', abortFromCaller);
+    workspaceSignal?.removeEventListener('abort', abortFromCaller);
   }
 }
 
@@ -210,13 +233,32 @@ function responseCanRefresh(path: string, init: ApiRequestOptions): boolean {
   return init.auth !== false && init.retryOnUnauthorized !== false && !init.skipRefresh && !path.startsWith('/auth/login') && !path.startsWith('/auth/refresh');
 }
 
+function staleWorkspaceError(): ApiClientError {
+  return new ApiClientError('The workspace changed while this request was running', 0, undefined, [], { code: WORKSPACE_CHANGED });
+}
+
 async function performRequestWithRefresh(path: string, init: ApiRequestOptions = {}, retried = false): Promise<Response> {
-  const response = await performRequest(path, init);
+  const scoped: ApiRequestOptions = { ...init, tenant: init.tenant ?? isTenantPath(path) };
+  const startEpoch = getWorkspaceEpoch();
+  let response: Response;
+  try {
+    response = await performRequest(path, scoped);
+  } catch (error) {
+    if (scoped.tenant && getWorkspaceEpoch() !== startEpoch) throw staleWorkspaceError();
+    throw error;
+  }
+  // A response that belongs to a previous workspace is never handed to the caller.
+  if (scoped.tenant && getWorkspaceEpoch() !== startEpoch) throw staleWorkspaceError();
+
+  if (response.status === 409) {
+    const payload = await response.clone().json().catch(() => null) as { data?: { code?: string; active_workspace?: string } } | null;
+    if (payload?.data?.code === 'WORKSPACE_MISMATCH') workspaceMismatchHandler?.(payload.data.active_workspace ?? null);
+  }
 
   if (response.status === 401 && shouldTryRefresh(path, init, retried)) {
     try {
       await refreshAccessToken();
-      return performRequestWithRefresh(path, init, true);
+      return performRequestWithRefresh(path, scoped, true);
     } catch (refreshError) {
       clearAccessToken();
       authFailureHandler?.();

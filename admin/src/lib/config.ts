@@ -14,22 +14,12 @@ const getApiUrl = () => {
     production: process.env.NEXT_PUBLIC_PROD_API_URL,
   };
 
-  const browserHostname = typeof window !== 'undefined' ? window.location.hostname : '';
-  const isLocalBrowser = ['localhost', '127.0.0.1', '::1'].includes(browserHostname);
-  if (isLocalBrowser && urls.local) return urls.local;
-
-  const selectedUrl = urls[ENV as keyof typeof urls] || urls.local;
-
-  if (!selectedUrl) {
-    console.error(`[config] ⚠️ No API URL found for environment "${ENV}"`);
-    console.error(`[config] Available URLs:`, urls);
-  }
-
-  return selectedUrl;
+  // Blank values count as "not configured" so the API client reports it instead of building a broken URL.
+  return urls[ENV as keyof typeof urls]?.trim() || undefined;
 };
 
 const API_URL = getApiUrl();
-const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || 'Pixel Eye Blog Admin';
+const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || 'Invictus Blog CRM';
 
 const config = {
   env: ENV,

@@ -1,24 +1,24 @@
 import { Router } from 'express';
-import { authenticateAdmin, requireRole } from '../../middlewares/auth/authenticate-admin.js';
+import { authenticateAdmin, requireTenantCapability, requireTenantContext } from '../../middlewares/auth/authenticate-admin.js';
 import { createCustomTemplateController } from './custom-template.controller.js';
 
 export function createCustomTemplateRouter(): Router {
   const router = Router();
   const controller = createCustomTemplateController();
-  router.use(authenticateAdmin);
+  router.use(authenticateAdmin, requireTenantContext);
 
-  router.get('/', controller.list);
-  router.post('/', requireRole('super_admin', 'editor', 'author'), controller.create);
-  router.get('/:id', controller.detail);
-  router.patch('/:id', requireRole('super_admin', 'editor', 'author'), controller.update);
-  router.get('/:id/versions', controller.listVersions);
-  router.get('/:id/versions/:versionId', controller.getVersion);
-  router.post('/:id/versions', requireRole('super_admin', 'editor', 'author'), controller.createVersion);
-  router.post('/:id/duplicate', requireRole('super_admin', 'editor', 'author', 'viewer'), controller.duplicate);
-  router.post('/:id/activate', requireRole('super_admin', 'editor', 'author'), controller.activate);
-  router.post('/:id/archive', requireRole('super_admin', 'editor', 'author'), controller.archive);
-  router.post('/:id/restore', requireRole('super_admin', 'editor', 'author'), controller.restore);
-  router.delete('/:id', requireRole('super_admin'), controller.permanentlyDelete);
+  router.get('/', requireTenantCapability('template:read'), controller.list);
+  router.post('/', requireTenantCapability('template:create'), controller.create);
+  router.get('/:id', requireTenantCapability('template:read'), controller.detail);
+  router.patch('/:id', requireTenantCapability('template:create'), controller.update);
+  router.get('/:id/versions', requireTenantCapability('template:read'), controller.listVersions);
+  router.get('/:id/versions/:versionId', requireTenantCapability('template:read'), controller.getVersion);
+  router.post('/:id/versions', requireTenantCapability('template:create'), controller.createVersion);
+  router.post('/:id/duplicate', requireTenantCapability('template:create'), controller.duplicate);
+  router.post('/:id/activate', requireTenantCapability('template:create'), controller.activate);
+  router.post('/:id/archive', requireTenantCapability('template:create'), controller.archive);
+  router.post('/:id/restore', requireTenantCapability('template:create'), controller.restore);
+  router.delete('/:id', requireTenantCapability('template:delete'), controller.permanentlyDelete);
 
   return router;
 }

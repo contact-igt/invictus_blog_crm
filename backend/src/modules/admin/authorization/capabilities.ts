@@ -28,17 +28,21 @@ export const tenantCapabilities = [
   'media:upload',
   'media:manage',
   'template:read',
+  'template:create', // authors may create and edit their own templates
   'template:manage',
+  'template:delete', // permanent deletion
   'newsletter:read',
-  'newsletter:manage'
+  'newsletter:manage',
+  'newsletter:send', // queue/resume/retry campaigns and send test emails
+  'newsletter:export' // subscriber CSV export
 ] as const;
 export type TenantCapability = (typeof tenantCapabilities)[number];
 
 export type EffectiveTenantRole = ClientMembershipRole | 'platform_super_admin';
 
 const viewer: readonly TenantCapability[] = ['workspace:read', 'settings:read', 'blog:read', 'media:read', 'template:read', 'newsletter:read'];
-const author: readonly TenantCapability[] = [...viewer, 'blog:create', 'blog:update', 'media:upload'];
-const editor: readonly TenantCapability[] = [...author, 'blog:publish', 'blog:delete', 'media:manage', 'template:manage', 'newsletter:manage'];
+const author: readonly TenantCapability[] = [...viewer, 'blog:create', 'blog:update', 'media:upload', 'template:create'];
+const editor: readonly TenantCapability[] = [...author, 'blog:publish', 'blog:delete', 'media:manage', 'template:manage', 'newsletter:manage', 'newsletter:send', 'newsletter:export'];
 
 export const tenantRoleCapabilities: Record<EffectiveTenantRole, ReadonlySet<TenantCapability>> = {
   viewer: new Set(viewer),

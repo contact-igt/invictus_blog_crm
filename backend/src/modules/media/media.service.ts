@@ -4,6 +4,7 @@ import { sequelize } from '../../config/database.js';
 import { env } from '../../config/environment.js';
 import { logger } from '../../config/logger.js';
 import { initializeMediaAssociations } from '../../database/associations/index.js';
+import { canManageAllRole, type TenantActor } from '../admin/tenant/tenant-actor.js';
 import { ApiError } from '../../utils/api-error.js';
 import {
   buildR2PublicUrl,
@@ -32,12 +33,10 @@ import {
 interface UploadMediaAssetInput {
   file: Express.Multer.File | undefined;
   body: MediaUploadBody & { uploaded_by?: string };
+  client: { id: string; publicId: string };
 }
 
-export interface MediaActor {
-  id: string;
-  role: 'super_admin' | 'editor' | 'author' | 'viewer';
-}
+export type MediaActor = TenantActor;
 
 interface MediaAssetRepository {
   create(values: Record<string, unknown>, options?: { transaction?: Transaction }): Promise<any>;
@@ -222,8 +221,8 @@ function buildSearchWhere(where: Record<string, unknown>, search?: string) {
   ];
 }
 
-function buildListWhere(query: MediaListQueryInput) {
-  const where: Record<string, unknown> = { status: 'active' };
+function buildListWhere(query: MediaListQueryInput, clientId: string) {
+  const where: Record<string, unknown> = { clientId, status: 'active' };
   if (query.purpose) where.purpose = query.purpose;
   if (query.storage_provider) where.storageProvider = query.storage_provider;
   if (query.uploaded_by) where.uploadedBy = query.uploaded_by;
@@ -231,8 +230,8 @@ function buildListWhere(query: MediaListQueryInput) {
   return where;
 }
 
-function buildTrashWhere(query: MediaTrashListQueryInput) {
-  const where: Record<string, unknown> = { status: { [Op.in]: [...trashStatuses] } };
+function buildTrashWhere(query: MediaTrashListQueryInput, clientId: string) {
+  const where: Record<string, unknown> = { clientId, status: { [Op.in]: [...trashStatuses] } };
   if (query.purpose) where.purpose = query.purpose;
   if (query.uploaded_by) where.uploadedBy = query.uploaded_by;
   if (query.trashed_by) where.trashedBy = query.trashed_by;
@@ -256,7 +255,7 @@ function includeAdmins() {
 }
 
 function assertCanTrashOrRestore(actor: MediaActor, asset: any): void {
-  if (actor.role === 'super_admin' || actor.role === 'editor') return;
+  if (canManageAllRole(actor.role)) return;
   if (actor.role === 'author') {
     const plain = toPlainAsset(asset);
     if (String(plain.uploadedBy ?? plain.uploaded_by ?? '') === String(actor.id)) return;
@@ -265,7 +264,7 @@ function assertCanTrashOrRestore(actor: MediaActor, asset: any): void {
 }
 
 function assertCanPermanentDelete(actor: MediaActor): void {
-  if (actor.role === 'super_admin' || actor.role === 'editor') return;
+  if (canManageAllRole(actor.role)) return;
   throw new ApiError(403, 'Insufficient permissions');
 }
 
@@ -319,13 +318,21 @@ export function createMediaService(dependencies: MediaServiceDependencies = {}) 
       : async <T>(work: (transaction?: Transaction) => Promise<T>) => sequelize.transaction((transaction) => work(transaction))
   );
 
+  async function scopedAsset(clientId: string, id: string, options: Record<string, unknown> = {}) {
+    if (repository.findOne) return repository.findOne({ where: { id, clientId }, ...options });
+    const asset = await repository.findByPk(id, options);
+    if (!asset) return null;
+    const data = toPlainAsset(asset);
+    return String(data.clientId ?? data.client_id) === clientId ? asset : null;
+  }
+
   return {
-    async listMediaAssets(rawQuery: unknown) {
+    async listMediaAssets(rawQuery: unknown, clientId: string) {
       if (!repository.findAndCountAll) throw new ApiError(500, 'Media listing repository is unavailable');
       const query = mediaListQuerySchema.parse(rawQuery);
       const totalLimit = query.limit;
       const result = await repository.findAndCountAll({
-        where: buildListWhere(query),
+        where: buildListWhere(query, clientId),
         include: includeAdmins(),
         limit: totalLimit,
         offset: (query.page - 1) * totalLimit,
@@ -339,12 +346,12 @@ export function createMediaService(dependencies: MediaServiceDependencies = {}) 
       };
     },
 
-    async listTrashedMediaAssets(rawQuery: unknown) {
+    async listTrashedMediaAssets(rawQuery: unknown, clientId: string) {
       if (!repository.findAndCountAll) throw new ApiError(500, 'Media trash listing repository is unavailable');
       const query = mediaTrashListQuerySchema.parse(rawQuery);
       const totalLimit = query.limit;
       const result = await repository.findAndCountAll({
-        where: buildTrashWhere(query),
+        where: buildTrashWhere(query, clientId),
         include: includeAdmins(),
         limit: totalLimit,
         offset: (query.page - 1) * totalLimit,
@@ -359,9 +366,9 @@ export function createMediaService(dependencies: MediaServiceDependencies = {}) 
       };
     },
 
-    async getMediaAsset(id: string) {
+    async getMediaAsset(id: string, clientId: string) {
       if (!/^\d+$/.test(id)) throw new ApiError(400, 'Media asset ID is invalid');
-      const asset = await repository.findByPk(id, { include: includeAdmins() });
+      const asset = await scopedAsset(clientId, id, { include: includeAdmins() });
       if (!asset) throw new ApiError(404, 'Media asset was not found');
       const plain = toPlainAsset(asset);
       if ((plain.deletedAt || plain.deleted_at) || plain.status !== 'active') throw new ApiError(404, 'Media asset was not found');
@@ -374,9 +381,10 @@ export function createMediaService(dependencies: MediaServiceDependencies = {}) 
       const mediaObjectId = randomUUID();
       const uploadedKeys: string[] = [];
       const config = getR2Configuration();
-      // Tenant context will be injected by Phase 2 authentication, never accepted
-      // from a browser request. This route remains disabled during Phase 1.
-      const idempotencyWhere = null;
+      // Tenant and uploader come from the trusted session, never the request body.
+      const idempotencyWhere = input.body.upload_idempotency_key && input.body.uploaded_by
+        ? { clientId: input.client.id, uploadedBy: input.body.uploaded_by, uploadIdempotencyKey: input.body.upload_idempotency_key }
+        : null;
 
       if (idempotencyWhere && repository.findOne) {
         const existing = await repository.findOne({ where: idempotencyWhere });
@@ -388,7 +396,7 @@ export function createMediaService(dependencies: MediaServiceDependencies = {}) 
         const uploadedVariants = new Map<R2VariantName, { upload: R2ObjectUploadResult; variant: ProcessedImageVariant }>();
 
         const uploadResults = await Promise.allSettled(processed.variants.map(async (variant) => {
-          const key = generateR2ObjectKey(mediaObjectId, variant.name);
+          const key = generateR2ObjectKey(input.client.publicId, mediaObjectId, variant.name);
           const upload = await uploadObject({
             key,
             body: variant.buffer,
@@ -425,7 +433,7 @@ export function createMediaService(dependencies: MediaServiceDependencies = {}) 
 
         return await transactionRunner(async (transaction) => {
           const createValues = {
-            clientId: null,
+            clientId: input.client.id,
             uploadIdempotencyKey: input.body.upload_idempotency_key ?? null,
             storageProvider,
             bucketName: config.bucketName,
@@ -478,7 +486,7 @@ export function createMediaService(dependencies: MediaServiceDependencies = {}) 
 
     async updateMediaAsset(id: string, updates: { purpose?: MediaPurpose; alt_text?: string | null; original_file_name?: string }, actor: MediaActor) {
       if (!/^\d+$/.test(id)) throw new ApiError(400, 'Media asset ID is invalid');
-      const asset = await repository.findByPk(id, { include: includeAdmins() });
+      const asset = await scopedAsset(actor.clientId, id, { include: includeAdmins() });
       if (!asset) throw new ApiError(404, 'Media asset was not found');
       assertCanTrashOrRestore(actor, asset);
 
@@ -493,12 +501,12 @@ export function createMediaService(dependencies: MediaServiceDependencies = {}) 
       if (Object.keys(fieldsToSave).length > 0) {
         await asset.update(fieldsToSave);
       }
-      return serializeMediaAsset((await repository.findByPk(id, { include: includeAdmins() })) || asset);
+      return serializeMediaAsset((await scopedAsset(actor.clientId, id, { include: includeAdmins() })) || asset);
     },
 
     async moveMediaAssetToTrash(id: string, actor: MediaActor) {
       if (!/^\d+$/.test(id)) throw new ApiError(400, 'Media asset ID is invalid');
-      const asset = await repository.findByPk(id, { include: includeAdmins(), paranoid: false });
+      const asset = await scopedAsset(actor.clientId, id, { include: includeAdmins(), paranoid: false });
       if (!asset) throw new ApiError(404, 'Media asset was not found');
       assertCanTrashOrRestore(actor, asset);
       const plain = toPlainAsset(asset);
@@ -526,7 +534,7 @@ export function createMediaService(dependencies: MediaServiceDependencies = {}) 
 
     async restoreMediaAsset(id: string, actor: MediaActor) {
       if (!/^\d+$/.test(id)) throw new ApiError(400, 'Media asset ID is invalid');
-      const asset = await repository.findByPk(id, { include: includeAdmins(), paranoid: false });
+      const asset = await scopedAsset(actor.clientId, id, { include: includeAdmins(), paranoid: false });
       if (!asset) throw new ApiError(404, 'Media asset was not found');
       assertCanTrashOrRestore(actor, asset);
       const plain = toPlainAsset(asset);
@@ -558,7 +566,7 @@ export function createMediaService(dependencies: MediaServiceDependencies = {}) 
     async permanentlyDeleteMediaAsset(id: string, actor: MediaActor) {
       if (!/^\d+$/.test(id)) throw new ApiError(400, 'Media asset ID is invalid');
       assertCanPermanentDelete(actor);
-      const asset = await repository.findByPk(id, { include: includeAdmins(), paranoid: false });
+      const asset = await scopedAsset(actor.clientId, id, { include: includeAdmins(), paranoid: false });
       if (!asset) throw new ApiError(404, 'Media asset was not found');
       const plain = toPlainAsset(asset);
       if ((plain.deletedAt || plain.deleted_at) || plain.status === 'deleted') return { id, status: 'deleted' as const, already_deleted: true as const };

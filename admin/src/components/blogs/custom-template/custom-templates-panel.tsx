@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { Copy, Eye, LayoutTemplate, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { useAuth } from '@/components/auth/auth-provider';
+import { canCreateTemplate, canDeleteTemplate, canEditCustomTemplate, canViewCustomTemplate } from '@/lib/permissions';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -24,22 +25,13 @@ import { CUSTOM_TEMPLATE_IN_USE, type CustomTemplateSummary } from '@/types/cust
 
 type LifecycleAction = 'activate' | 'archive' | 'restore' | 'delete' | 'duplicate';
 
-function canManageAll(role?: AdminRole | null) { return role === 'super_admin' || role === 'editor'; }
-function canCreate(role?: AdminRole | null) { return role === 'super_admin' || role === 'editor' || role === 'author'; }
-function canEdit(role: AdminRole | null | undefined, template: CustomTemplateSummary, adminId?: string) {
-  return canManageAll(role) || (role === 'author' && template.owner?.id === adminId);
-}
-function canView(role: AdminRole | null | undefined, template: CustomTemplateSummary, adminId?: string) {
-  if (canManageAll(role) || role === 'viewer') return true;
-  return role === 'author' && template.owner?.id === adminId;
-}
 function usageLabel(template: CustomTemplateSummary) {
   const distinct = template.usage?.distinct_blogs ?? 0;
   return distinct ? `Used by ${distinct} ${distinct === 1 ? 'Blog' : 'Blogs'}` : 'Not used by any Blogs yet';
 }
 
 export function CustomTemplatesPanel() {
-  const { admin } = useAuth();
+  const { admin, hasCapability } = useAuth();
   const [items, setItems] = useState<CustomTemplateSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -111,7 +103,7 @@ export function CustomTemplatesPanel() {
     <div className="space-y-4">
       {error && <Alert variant="error" action={<Button variant="outline" size="sm" onClick={() => void load()}>Retry</Button>}>{error}</Alert>}
 
-      {canCreate(admin?.role) && (
+      {canCreateTemplate(hasCapability) && (
         <div className="flex justify-end">
           <Link href="/templates/custom/new" className="focus-ring inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-sky-600 bg-sky-600 px-3 text-xs font-semibold text-white hover:bg-sky-700">
             <Plus size={15} aria-hidden="true" />Create Custom Template
@@ -140,7 +132,7 @@ export function CustomTemplatesPanel() {
               <p className="text-xs text-slate-500">Owner: {template.owner?.name ?? 'Unknown'}</p>
               <p className="text-sm font-bold text-slate-800">{usageLabel(template)}</p>
               <div className="mt-auto flex flex-wrap gap-2 border-t border-slate-100 pt-3">
-                {canView(admin?.role, template, admin?.id) && (
+                {canViewCustomTemplate(hasCapability, admin?.role, template, admin?.id) && (
                   <Link
                     href={`/templates/custom/${template.id}/view`}
                     aria-label={`View ${template.name}`}
@@ -150,7 +142,7 @@ export function CustomTemplatesPanel() {
                     <span>View</span>
                   </Link>
                 )}
-                {canEdit(admin?.role, template, admin?.id) && template.status !== 'archived' && (
+                {canEditCustomTemplate(hasCapability, admin?.role, template, admin?.id) && template.status !== 'archived' && (
                   <Link
                     href={`/templates/custom/${template.id}/edit`}
                     aria-label={`Edit ${template.name}`}
@@ -160,30 +152,30 @@ export function CustomTemplatesPanel() {
                     <span>Edit</span>
                   </Link>
                 )}
-                {canEdit(admin?.role, template, admin?.id) && template.status === 'draft' && (
+                {canEditCustomTemplate(hasCapability, admin?.role, template, admin?.id) && template.status === 'draft' && (
                   <Button variant="outline" size="sm" disabled={actionLoading && pending?.template.id === template.id} onClick={() => setPending({ template, action: 'activate' })}>
                     <span>Activate</span>
                   </Button>
                 )}
-                {canEdit(admin?.role, template, admin?.id) && template.status === 'archived' && (
+                {canEditCustomTemplate(hasCapability, admin?.role, template, admin?.id) && template.status === 'archived' && (
                   <Button variant="outline" size="sm" disabled={actionLoading && pending?.template.id === template.id} onClick={() => setPending({ template, action: 'restore' })}>
                     <RotateCcw size={14} aria-hidden="true" />
                     <span>Restore</span>
                   </Button>
                 )}
-                {canCreate(admin?.role) && (
+                {canCreateTemplate(hasCapability) && (
                   <Button variant="outline" size="sm" disabled={actionLoading && pending?.template.id === template.id} onClick={() => setPending({ template, action: 'duplicate' })}>
                     <Copy size={14} aria-hidden="true" />
                     <span>Duplicate</span>
                   </Button>
                 )}
-                {canEdit(admin?.role, template, admin?.id) && (template.status === 'draft' || template.status === 'active') && (
+                {canEditCustomTemplate(hasCapability, admin?.role, template, admin?.id) && (template.status === 'draft' || template.status === 'active') && (
                   <Button variant="outline" size="sm" disabled={actionLoading && pending?.template.id === template.id} onClick={() => setPending({ template, action: 'archive' })}>
                     <Trash2 size={14} aria-hidden="true" />
                     <span>Delete</span>
                   </Button>
                 )}
-                {admin?.role === 'super_admin' && template.status === 'archived' && (
+                {canDeleteTemplate(hasCapability) && template.status === 'archived' && (
                   <Button variant="outline" size="sm" disabled={actionLoading && pending?.template.id === template.id} onClick={() => setPending({ template, action: 'delete' })}>
                     <Trash2 size={14} aria-hidden="true" />
                     <span>Delete Permanently</span>

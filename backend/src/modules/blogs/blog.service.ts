@@ -1,7 +1,8 @@
 import { Op, type Transaction, type WhereOptions } from 'sequelize';
 import { sequelize } from '../../config/database.js';
 import { ApiError } from '../../utils/api-error.js';
-import { AdminUser, type AdminUserRole } from '../auth/index.js';
+import { AdminUser } from '../auth/index.js';
+import { canManageAllRole, type TenantActor } from '../admin/tenant/tenant-actor.js';
 import { writeAuthAuditLog } from '../admin/auth/auth-audit.service.js';
 import { MediaAsset } from '../media/media.model.js';
 import { Blog, type BlogStatus } from './blog.model.js';
@@ -40,7 +41,7 @@ import {
   type UpdateBlogInput
 } from './blog.validation.js';
 
-export interface BlogActor { id: string; role: AdminUserRole }
+export type BlogActor = TenantActor;
 
 const adminAttrs = ['id', 'name', 'email', 'role'];
 const blogSortColumns: Record<string, string> = { created_at: 'createdAt', updated_at: 'updatedAt', published_at: 'publishedAt', status: 'status' };
@@ -176,7 +177,7 @@ function hydrateBlogBlocksMedia(blocksDoc: any, mediaMap?: Map<string | number, 
   return { ...blocksDoc, blocks, custom_instances };
 }
 
-async function buildMediaMapForBlogs(blogs: any[], transaction?: Transaction): Promise<Map<string | number, any>> {
+async function buildMediaMapForBlogs(blogs: any[], clientId: string, transaction?: Transaction, activeOnly = false): Promise<Map<string | number, any>> {
   const map = new Map<string | number, any>();
   const mediaIds: Array<string | number> = [];
 
@@ -208,7 +209,7 @@ async function buildMediaMapForBlogs(blogs: any[], transaction?: Transaction): P
 
   try {
     const assets = await MediaAsset.findAll({
-      where: { id: { [Op.in]: uniqueIds } },
+      where: { id: { [Op.in]: uniqueIds }, clientId, ...(activeOnly ? { status: 'active' } : {}) },
       paranoid: false,
       transaction
     });
@@ -310,8 +311,8 @@ function serializePublicBlog(blog: any, mediaMap?: Map<string | number, any>) {
     slug: data.slug,
     excerpt: published?.excerpt ?? null,
     status: data.status,
-    featured_media: mediaSummary(data.featuredMedia),
-    author: safeAdmin(data.author),
+    featured_media: plain(data.featuredMedia)?.status === 'active' ? mediaSummary(data.featuredMedia) : null,
+    author: data.author ? { id: String(plain(data.author).id), name: plain(data.author).name } : null,
     published_at: data.publishedAt ?? data.published_at ?? null,
     updated_at: data.updatedAt ?? data.updated_at,
     created_at: data.createdAt ?? data.created_at,
@@ -330,17 +331,18 @@ function includeBlog() { return [
   { model: AdminUser, as: 'restoredByAdmin', attributes: adminAttrs, required: false },
   { model: MediaAsset, as: 'featuredMedia', required: false }
 ]; }
-function canManageAll(actor: BlogActor) { return actor.role === 'super_admin' || actor.role === 'editor'; }
-function assertCreate(actor: BlogActor) { if (['super_admin', 'editor', 'author'].includes(actor.role)) return; throw new ApiError(403, 'Insufficient permissions'); }
+function canManageAll(actor: BlogActor) { return canManageAllRole(actor.role); }
+function assertCreate(actor: BlogActor) { if (['super_admin', 'client_admin', 'editor', 'author'].includes(actor.role)) return; throw new ApiError(403, 'Insufficient permissions'); }
 function assertView(actor: BlogActor, blog: any) { if (canManageAll(actor) || actor.role === 'viewer') return; const data = plain(blog); if (String(data.authorId ?? data.author_id) === String(actor.id)) return; throw new ApiError(403, 'Insufficient permissions'); }
 function assertEdit(actor: BlogActor, blog: any) { if (canManageAll(actor)) return; const data = plain(blog); if (actor.role === 'author' && String(data.authorId ?? data.author_id) === String(actor.id) && ['draft', 'unpublished', 'published'].includes(data.status)) return; throw new ApiError(403, 'Insufficient permissions'); }
 function assertPublish(actor: BlogActor) { if (canManageAll(actor)) return; throw new ApiError(403, 'Insufficient permissions'); }
 function assertTrash(actor: BlogActor, blog: any) { if (canManageAll(actor)) return; const data = plain(blog); if (actor.role === 'author' && String(data.authorId ?? data.author_id) === String(actor.id) && data.status !== 'published') return; throw new ApiError(403, 'Insufficient permissions'); }
 function assertRestore(actor: BlogActor) { if (canManageAll(actor)) return; throw new ApiError(403, 'Insufficient permissions'); }
-async function ensureUniqueSlug(slug: string, exceptId?: string, transaction?: Transaction) { const where: WhereOptions = exceptId ? { slug, id: { [Op.ne]: exceptId } } : { slug }; const existing = await Blog.findOne({ where, transaction }); if (existing) throw new ApiError(409, 'Blog slug already exists'); }
-async function validateFeaturedMedia(id?: string | null, transaction?: Transaction) { if (!id) return null; const media = await MediaAsset.findByPk(id, { transaction }); if (!media) throw new ApiError(422, 'Featured media was not found'); const data = plain(media); if (data.status !== 'active') throw new ApiError(422, 'Featured media must be active'); if (!(data.originalUrl ?? data.original_url)) throw new ApiError(422, 'Featured media does not have a public URL'); return media; }
+function blogByPk(id: string, clientId: string, options: Record<string, unknown> = {}) { return Blog.findOne({ where: { id, clientId }, ...options }); }
+async function ensureUniqueSlug(slug: string, clientId: string, exceptId?: string, transaction?: Transaction) { const where: WhereOptions = exceptId ? { clientId, slug, id: { [Op.ne]: exceptId } } : { clientId, slug }; const existing = await Blog.findOne({ where, transaction }); if (existing) throw new ApiError(409, 'Blog slug already exists'); }
+async function validateFeaturedMedia(clientId: string, id?: string | null, transaction?: Transaction) { if (!id) return null; const media = await MediaAsset.findOne({ where: { id, clientId }, transaction }); if (!media) throw new ApiError(422, 'Featured media was not found'); const data = plain(media); if (data.status !== 'active') throw new ApiError(422, 'Featured media must be active'); if (!(data.originalUrl ?? data.original_url)) throw new ApiError(422, 'Featured media does not have a public URL'); return media; }
 
-async function validateBlockMedia(document: BlogBlocksDocument, transaction?: Transaction) {
+async function validateBlockMedia(clientId: string, document: BlogBlocksDocument, transaction?: Transaction) {
   const references = document.blocks.image_comparison.items.map((item, index) => ({ id: item.media_id, field: `blocks_json.blocks.image_comparison.items.${index}.media_id` }));
   references.push({ id: document.blocks.expert_quote.media_id, field: 'blocks_json.blocks.expert_quote.media_id' });
   for (const [blockId, instance] of Object.entries(document.custom_instances ?? {})) {
@@ -352,7 +354,7 @@ async function validateBlockMedia(document: BlogBlocksDocument, transaction?: Tr
   }
   for (const reference of references) {
     if (!reference.id) continue;
-    const media = await MediaAsset.findByPk(reference.id, { transaction, paranoid: false });
+    const media = await MediaAsset.findOne({ where: { id: reference.id, clientId }, transaction, paranoid: false });
     const data = plain(media);
     if (!media || data.status !== 'active' || data.deletedAt || data.deleted_at || !(data.originalUrl ?? data.original_url)) {
       throw new ApiError(422, 'Some article sections need attention.', [{ field: reference.field, message: 'Selected media must be active and have a public URL.' }]);
@@ -375,14 +377,14 @@ async function resolveBlogTemplateSelection(
   }
   const customTemplateId = input.custom_template_id;
   if (!customTemplateId) throw new ApiError(422, 'custom_template_id is required when template_key is custom_template');
-  const template = await CustomTemplate.findByPk(customTemplateId, { transaction });
+  const template = await CustomTemplate.findOne({ where: { id: customTemplateId, clientId: actor.clientId }, transaction });
   if (!template) throw new ApiError(422, 'Selected Custom Template was not found');
   const templateData = plain(template);
-  assertUse({ id: actor.id, role: actor.role }, templateData);
+  assertUse(actor, templateData);
   if (templateData.status !== 'active') throw new ApiError(409, 'Selected Custom Template is not active');
   const currentVersionId = templateData.currentVersionId ?? templateData.current_version_id;
   if (!currentVersionId) throw new ApiError(422, 'Selected Custom Template has no version to use');
-  const version = await CustomTemplateVersion.findByPk(currentVersionId, { transaction });
+  const version = await CustomTemplateVersion.findOne({ where: { id: currentVersionId, clientId: actor.clientId }, transaction });
   if (!version) throw new ApiError(422, 'Selected Custom Template has no version to use');
   const versionData = plain(version);
   const layout = validateCustomTemplateLayout(versionData.layoutConfigJson ?? versionData.layout_config_json);
@@ -489,16 +491,16 @@ function publishReady(version: any, blog: any) {
     throw new ApiError(422, checklist.items.filter((item) => item.status === 'incomplete').map((item) => item.message).join('. '), blockErrors);
   }
 }
-function listWhere(query: BlogListQuery, actor: BlogActor, trashed = false) { const where: Record<string | symbol, unknown> = trashed ? { status: 'trashed' } : { status: { [Op.ne]: 'trashed' } }; if (!trashed && query.status) where.status = query.status; if (query.author_id && canManageAll(actor)) where.authorId = query.author_id; if (query.has_featured_image === 'true') where.featuredMediaId = { [Op.ne]: null }; if (query.has_featured_image === 'false') where.featuredMediaId = null; if (actor.role === 'author') where.authorId = actor.id; if (query.search) { const like = `%${query.search.replace(/[%_\\]/g, '\\$&')}%`; where[Op.or] = [{ slug: { [Op.like]: like } }, { '$currentDraftVersion.title$': { [Op.like]: like } }, { '$currentDraftVersion.excerpt$': { [Op.like]: like } }]; } return where; }
+function listWhere(query: BlogListQuery, actor: BlogActor, trashed = false) { const where: Record<string | symbol, unknown> = trashed ? { status: 'trashed' } : { status: { [Op.ne]: 'trashed' } }; if (!trashed && query.status) where.status = query.status; if (query.author_id && canManageAll(actor)) where.authorId = query.author_id; if (query.has_featured_image === 'true') where.featuredMediaId = { [Op.ne]: null }; if (query.has_featured_image === 'false') where.featuredMediaId = null; if (actor.role === 'author') where.authorId = actor.id; where.clientId = actor.clientId; if (query.search) { const like = `%${query.search.replace(/[%_\\]/g, '\\$&')}%`; where[Op.or] = [{ slug: { [Op.like]: like } }, { '$currentDraftVersion.title$': { [Op.like]: like } }, { '$currentDraftVersion.excerpt$': { [Op.like]: like } }]; } return where; }
 
 export function createBlogService() {
   return {
     listTemplates() { return listBlogTemplates(); },
 
     // Distinct categories already used by non-trashed blogs (draft or published), for the select-or-type field.
-    async listBlogCategories() {
+    async listBlogCategories(actor: BlogActor) {
       const blogs = await Blog.findAll({
-        where: { status: { [Op.ne]: 'trashed' } },
+        where: { clientId: actor.clientId, status: { [Op.ne]: 'trashed' } },
         attributes: ['id'],
         include: [
           { model: BlogVersion, as: 'currentDraftVersion', attributes: ['id', 'blocksJson'], required: false },
@@ -519,14 +521,14 @@ export function createBlogService() {
       const slug = normalizeBlogSlug(input.slug || input.title);
       return sequelize.transaction(async (transaction) => {
         const template = await resolveBlogTemplateSelection(input, actor, transaction);
-        await ensureUniqueSlug(slug, undefined, transaction);
-        await validateFeaturedMedia(input.featured_media_id, transaction);
+        await ensureUniqueSlug(slug, actor.clientId, undefined, transaction);
+        await validateFeaturedMedia(actor.clientId, input.featured_media_id, transaction);
         const initialVersionPayload = versionPayload(input, template);
-        await validateBlockMedia(initialVersionPayload.blocksJson, transaction);
-        const blog = await Blog.create({ slug, status: 'draft', authorId: actor.id, featuredMediaId: input.featured_media_id ?? null, createdBy: actor.id, updatedBy: actor.id }, { transaction });
-        const draft = await BlogVersion.create({ blogId: blog.id, versionNumber: 1, versionType: 'draft', ...initialVersionPayload, title: input.title, createdBy: actor.id } as any, { transaction });
+        await validateBlockMedia(actor.clientId, initialVersionPayload.blocksJson, transaction);
+        const blog = await Blog.create({ clientId: actor.clientId, slug, status: 'draft', authorId: actor.id, featuredMediaId: input.featured_media_id ?? null, createdBy: actor.id, updatedBy: actor.id }, { transaction });
+        const draft = await BlogVersion.create({ clientId: actor.clientId, blogId: blog.id, versionNumber: 1, versionType: 'draft', ...initialVersionPayload, title: input.title, createdBy: actor.id } as any, { transaction });
         await blog.update({ currentDraftVersionId: draft.id }, { transaction });
-        await writeAuthAuditLog({ action: 'BLOG_CREATED', adminUserId: actor.id, metadata: { blog_id: blog.id, slug, template_key: template.templateKey, template_version: template.templateVersion } }, transaction);
+        await writeAuthAuditLog({ action: 'BLOG_CREATED', adminUserId: actor.id, clientId: actor.clientId, metadata: { blog_id: blog.id, slug, template_key: template.templateKey, template_version: template.templateVersion } }, transaction);
         return this.getBlog(String(blog.id), actor, transaction);
       });
     },
@@ -534,24 +536,24 @@ export function createBlogService() {
     async listBlogs(raw: unknown, actor: BlogActor) {
       const query = blogListQuerySchema.parse(raw); const include = includeBlog();
       const result = await Blog.findAndCountAll({ where: listWhere(query, actor), include, subQuery: false, limit: query.limit, offset: (query.page - 1) * query.limit, order: (query.sort_by === 'title' ? [[{ model: BlogVersion, as: 'currentDraftVersion' }, 'title', query.sort_order.toUpperCase()]] : [[blogSortColumns[query.sort_by], query.sort_order.toUpperCase()]]) as any, distinct: true });
-      const mediaMap = await buildMediaMapForBlogs(result.rows);
+      const mediaMap = await buildMediaMapForBlogs(result.rows, actor.clientId);
       return { items: result.rows.map((blog) => serializeBlog(blog, true, mediaMap)), pagination: pagination(query.page, query.limit, Array.isArray(result.count) ? result.count.length : result.count) };
     },
 
     async listTrashedBlogs(raw: unknown, actor: BlogActor) {
       const query = blogTrashListQuerySchema.parse(raw); const include = includeBlog();
       const result = await Blog.findAndCountAll({ where: listWhere({ ...query, status: undefined } as BlogListQuery, actor, true), include, subQuery: false, limit: query.limit, offset: (query.page - 1) * query.limit, order: (query.sort_by === 'title' ? [[{ model: BlogVersion, as: 'currentDraftVersion' }, 'title', query.sort_order.toUpperCase()]] : [[trashSortColumns[query.sort_by], query.sort_order.toUpperCase()]]) as any, distinct: true });
-      const mediaMap = await buildMediaMapForBlogs(result.rows);
+      const mediaMap = await buildMediaMapForBlogs(result.rows, actor.clientId);
       return { items: result.rows.map((blog) => serializeBlog(blog, false, mediaMap)), pagination: pagination(query.page, query.limit, Array.isArray(result.count) ? result.count.length : result.count) };
     },
 
     async getBlog(id: string, actor: BlogActor, transaction?: Transaction) {
       if (!/^\d+$/.test(id)) throw new ApiError(400, 'Blog ID is invalid');
-      const blog = await Blog.findByPk(id, { include: includeBlog(), transaction });
+      const blog = await blogByPk(id, actor.clientId, { include: includeBlog(), transaction });
       if (!blog) throw new ApiError(404, 'Blog was not found');
       assertView(actor, blog);
       if (blog.status === 'trashed') throw new ApiError(404, 'Blog was not found');
-      const mediaMap = await buildMediaMapForBlogs([blog], transaction);
+      const mediaMap = await buildMediaMapForBlogs([blog], actor.clientId, transaction);
       return serializeBlog(blog, true, mediaMap);
     },
 
@@ -559,13 +561,13 @@ export function createBlogService() {
       if (!/^\d+$/.test(id)) throw new ApiError(400, 'Blog ID is invalid');
       const input = updateBlogSchema.parse(raw);
       return sequelize.transaction(async (transaction) => {
-        const blog = await Blog.findByPk(id, { include: includeBlog(), transaction });
+        const blog = await blogByPk(id, actor.clientId, { include: includeBlog(), transaction });
         if (!blog) throw new ApiError(404, 'Blog was not found');
         assertEdit(actor, blog);
         if (blog.status === 'trashed') throw new ApiError(409, 'Trashed blogs cannot be edited');
         const updates: Record<string, unknown> = { updatedBy: actor.id };
-        if (input.slug) { const slug = normalizeBlogSlug(input.slug); await ensureUniqueSlug(slug, id, transaction); updates.slug = slug; }
-        if (input.featured_media_id !== undefined) { await validateFeaturedMedia(input.featured_media_id, transaction); updates.featuredMediaId = input.featured_media_id; }
+        if (input.slug) { const slug = normalizeBlogSlug(input.slug); await ensureUniqueSlug(slug, actor.clientId, id, transaction); updates.slug = slug; }
+        if (input.featured_media_id !== undefined) { await validateFeaturedMedia(actor.clientId, input.featured_media_id, transaction); updates.featuredMediaId = input.featured_media_id; }
         await blog.update(updates, { transaction });
         if (!blog.currentDraftVersionId) throw new ApiError(500, 'Blog draft version is missing');
         const draft = await BlogVersion.findByPk(blog.currentDraftVersionId, { transaction });
@@ -587,13 +589,13 @@ export function createBlogService() {
           featured_media_id: input.featured_media_id ?? draft.featuredMediaId,
           blocks_json: nextBlocks
         } as any, nextTemplate);
-        await validateBlockMedia(payload.blocksJson, transaction);
+        await validateBlockMedia(actor.clientId, payload.blocksJson, transaction);
         await draft.update(payload as any, { transaction });
         const templateChanged = oldTemplate.templateKey !== nextTemplate.templateKey || oldTemplate.templateVersion !== nextTemplate.templateVersion || oldTemplate.customTemplateId !== nextTemplate.customTemplateId || oldTemplate.customTemplateVersionId !== nextTemplate.customTemplateVersionId;
         if (templateChanged) {
-          await writeAuthAuditLog({ action: 'BLOG_TEMPLATE_CHANGED', adminUserId: actor.id, metadata: { blog_id: blog.id, old_template_key: oldTemplate.templateKey, old_template_version: oldTemplate.templateVersion, new_template_key: nextTemplate.templateKey, new_template_version: nextTemplate.templateVersion, old_custom_template_id: oldTemplate.customTemplateId, new_custom_template_id: nextTemplate.customTemplateId, old_custom_template_version_id: oldTemplate.customTemplateVersionId, new_custom_template_version_id: nextTemplate.customTemplateVersionId, administrator_id: actor.id, changed_at: new Date().toISOString() } }, transaction);
+          await writeAuthAuditLog({ action: 'BLOG_TEMPLATE_CHANGED', adminUserId: actor.id, clientId: actor.clientId, metadata: { blog_id: blog.id, old_template_key: oldTemplate.templateKey, old_template_version: oldTemplate.templateVersion, new_template_key: nextTemplate.templateKey, new_template_version: nextTemplate.templateVersion, old_custom_template_id: oldTemplate.customTemplateId, new_custom_template_id: nextTemplate.customTemplateId, old_custom_template_version_id: oldTemplate.customTemplateVersionId, new_custom_template_version_id: nextTemplate.customTemplateVersionId, administrator_id: actor.id, changed_at: new Date().toISOString() } }, transaction);
         }
-        await writeAuthAuditLog({ action: 'BLOG_UPDATED', adminUserId: actor.id, metadata: { blog_id: blog.id, slug: updates.slug ?? blog.slug, changed_fields: Object.keys(input) } }, transaction);
+        await writeAuthAuditLog({ action: 'BLOG_UPDATED', adminUserId: actor.id, clientId: actor.clientId, metadata: { blog_id: blog.id, slug: updates.slug ?? blog.slug, changed_fields: Object.keys(input) } }, transaction);
         return this.getBlog(id, actor, transaction);
       });
     },
@@ -601,7 +603,7 @@ export function createBlogService() {
     async upgradeCustomTemplateVersion(id: string, actor: BlogActor) {
       if (!/^\d+$/.test(id)) throw new ApiError(400, 'Blog ID is invalid');
       return sequelize.transaction(async (transaction) => {
-        const blog = await Blog.findByPk(id, { include: includeBlog(), transaction });
+        const blog = await blogByPk(id, actor.clientId, { include: includeBlog(), transaction });
         if (!blog) throw new ApiError(404, 'Blog was not found');
         assertEdit(actor, blog);
         if (blog.status === 'trashed') throw new ApiError(409, 'Trashed blogs cannot be upgraded');
@@ -612,23 +614,23 @@ export function createBlogService() {
         if (currentSnapshot.templateKey !== INTERNAL_CUSTOM_TEMPLATE_KEY || !currentSnapshot.customTemplateId) {
           throw new ApiError(409, 'This Blog draft does not use a Custom Template');
         }
-        const sourceTemplate = await CustomTemplate.findByPk(currentSnapshot.customTemplateId, { transaction });
+        const sourceTemplate = await CustomTemplate.findOne({ where: { id: currentSnapshot.customTemplateId, clientId: actor.clientId }, transaction });
         if (!sourceTemplate) throw new ApiError(409, 'The source Custom Template is no longer available');
         const sourceData = plain(sourceTemplate);
-        assertUse({ id: actor.id, role: actor.role }, sourceData);
+        assertUse(actor, sourceData);
         if (sourceData.status !== 'active') throw new ApiError(409, 'Archived or inactive Custom Templates cannot be upgraded');
         const latestVersionId = sourceData.currentVersionId ?? sourceData.current_version_id;
         if (!latestVersionId) throw new ApiError(409, 'The source Custom Template has no active version');
         if (String(latestVersionId) === String(currentSnapshot.customTemplateVersionId)) {
           return this.getBlog(id, actor, transaction);
         }
-        const latestVersion = await CustomTemplateVersion.findByPk(latestVersionId, { transaction });
+        const latestVersion = await CustomTemplateVersion.findOne({ where: { id: latestVersionId, clientId: actor.clientId }, transaction });
         if (!latestVersion) throw new ApiError(409, 'The latest Custom Template version is unavailable');
         const latestData = plain(latestVersion);
         const layout = validateCustomTemplateLayout(latestData.layoutConfigJson ?? latestData.layout_config_json);
         const reconciled = reconcileCustomTemplateBlocks(layout, normalizeBlogBlocks(draft.blocksJson), { keepOrphans: true });
         validateCustomTemplateLayout(layout, reconciled.document);
-        await validateBlockMedia(reconciled.document, transaction);
+        await validateBlockMedia(actor.clientId, reconciled.document, transaction);
         await draft.update({
           blocksJson: reconciled.document,
           templateKey: INTERNAL_CUSTOM_TEMPLATE_KEY,
@@ -639,7 +641,7 @@ export function createBlogService() {
         }, { transaction });
         await writeAuthAuditLog({
           action: 'BLOG_TEMPLATE_CHANGED',
-          adminUserId: actor.id,
+          adminUserId: actor.id, clientId: actor.clientId,
           metadata: {
             blog_id: blog.id,
             change_type: 'custom_template_version_upgrade',
@@ -657,7 +659,7 @@ export function createBlogService() {
     },
     async getPublishChecklist(id: string, actor: BlogActor) {
       if (!/^\d+$/.test(id)) throw new ApiError(400, 'Blog ID is invalid');
-      const blog = await Blog.findByPk(id, { include: includeBlog() });
+      const blog = await blogByPk(id, actor.clientId, { include: includeBlog() });
       if (!blog) throw new ApiError(404, 'Blog was not found');
       assertView(actor, blog);
       if (!blog.currentDraftVersionId) throw new ApiError(500, 'Blog draft version is missing');
@@ -671,8 +673,8 @@ export function createBlogService() {
       if (!/^\d+$/.test(id)) throw new ApiError(400, 'Blog ID is invalid');
       return sequelize.transaction(async (transaction) => {
         // Serialize version-number allocation for concurrent publishers.
-        await Blog.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
-        const blog = await Blog.findByPk(id, { include: includeBlog(), transaction });
+        await blogByPk(id, actor.clientId, { transaction, lock: transaction.LOCK.UPDATE });
+        const blog = await blogByPk(id, actor.clientId, { include: includeBlog(), transaction });
         if (!blog) throw new ApiError(404, 'Blog was not found');
         if (blog.status === 'trashed') throw new ApiError(409, 'Trashed blogs cannot be published');
         if (!blog.currentDraftVersionId) throw new ApiError(500, 'Blog draft version is missing');
@@ -680,13 +682,14 @@ export function createBlogService() {
         if (!draft) throw new ApiError(500, 'Blog draft version is missing');
         const template = normalizeStoredTemplate(plain(draft));
         const blocks = reconcileBlocksForTemplate(normalizeBlogBlocks(draft.blocksJson), template, false);
-        await validateBlockMedia(blocks, transaction);
-        await validateFeaturedMedia(blog.featuredMediaId, transaction);
+        await validateBlockMedia(actor.clientId, blocks, transaction);
+        await validateFeaturedMedia(actor.clientId, blog.featuredMediaId, transaction);
         const contentJson = effectiveContentJson(draft);
         publishReady({ ...plain(draft), contentJson, blocksJson: blocks }, blog);
         const latest = await BlogVersion.max('versionNumber', { where: { blogId: blog.id }, transaction }) as number | null;
         const versionNumber = (latest ?? 1) + 1;
         const published = await BlogVersion.create({
+          clientId: actor.clientId,
           blogId: blog.id,
           versionNumber,
           versionType: 'published',
@@ -704,19 +707,19 @@ export function createBlogService() {
         }, { transaction });
         const previousStatus = blog.status;
         await blog.update({ status: 'published', currentPublishedVersionId: published.id, publishedAt: blog.publishedAt ?? new Date(), unpublishedAt: null, updatedBy: actor.id }, { transaction });
-        await writeAuthAuditLog({ action: previousStatus === 'published' ? 'BLOG_REPUBLISHED' : 'BLOG_PUBLISHED', adminUserId: actor.id, metadata: { blog_id: blog.id, slug: blog.slug, version_number: versionNumber, template_key: template.templateKey, template_version: template.templateVersion } }, transaction);
+        await writeAuthAuditLog({ action: previousStatus === 'published' ? 'BLOG_REPUBLISHED' : 'BLOG_PUBLISHED', adminUserId: actor.id, clientId: actor.clientId, metadata: { blog_id: blog.id, slug: blog.slug, version_number: versionNumber, template_key: template.templateKey, template_version: template.templateVersion } }, transaction);
         return this.getBlog(id, actor, transaction);
       });
     },
 
-    async unpublishBlog(id: string, actor: BlogActor) { assertPublish(actor); if (!/^\d+$/.test(id)) throw new ApiError(400, 'Blog ID is invalid'); const blog = await Blog.findByPk(id); if (!blog) throw new ApiError(404, 'Blog was not found'); if (blog.status === 'unpublished') return serializeBlog(await Blog.findByPk(id, { include: includeBlog() }), true); if (blog.status !== 'published') throw new ApiError(409, 'Only published blogs can be unpublished'); await blog.update({ status: 'unpublished', unpublishedAt: new Date(), updatedBy: actor.id }); await writeAuthAuditLog({ action: 'BLOG_UNPUBLISHED', adminUserId: actor.id, metadata: { blog_id: blog.id, slug: blog.slug } }); return this.getBlog(id, actor); },
-    async moveBlogToTrash(id: string, actor: BlogActor) { if (!/^\d+$/.test(id)) throw new ApiError(400, 'Blog ID is invalid'); const blog = await Blog.findByPk(id, { include: includeBlog() }); if (!blog) throw new ApiError(404, 'Blog was not found'); assertTrash(actor, blog); if (blog.status === 'trashed') return serializeBlog(blog, true); const previousStatus = blog.status; await blog.update({ statusBeforeTrash: previousStatus, status: 'trashed', trashedAt: new Date(), trashedBy: actor.id, updatedBy: actor.id }); await writeAuthAuditLog({ action: 'BLOG_MOVED_TO_TRASH', adminUserId: actor.id, metadata: { blog_id: blog.id, slug: blog.slug, previous_status: previousStatus, new_status: 'trashed' } }); return serializeBlog(await Blog.findByPk(id, { include: includeBlog() }), true); },
-    async restoreBlog(id: string, actor: BlogActor) { assertRestore(actor); if (!/^\d+$/.test(id)) throw new ApiError(400, 'Blog ID is invalid'); const blog = await Blog.findByPk(id, { include: includeBlog() }); if (!blog) throw new ApiError(404, 'Blog was not found'); if (blog.status !== 'trashed') return serializeBlog(blog, true); const previous = blog.statusBeforeTrash; const restoredStatus: BlogStatus = previous === 'published' ? 'unpublished' : (previous ?? 'draft'); await blog.update({ status: restoredStatus, statusBeforeTrash: null, trashedAt: null, trashedBy: null, restoredAt: new Date(), restoredBy: actor.id, updatedBy: actor.id }); await writeAuthAuditLog({ action: 'BLOG_RESTORED', adminUserId: actor.id, metadata: { blog_id: blog.id, slug: blog.slug, previous_status: previous, new_status: restoredStatus } }); return serializeBlog(await Blog.findByPk(id, { include: includeBlog() }), true); },
+    async unpublishBlog(id: string, actor: BlogActor) { assertPublish(actor); if (!/^\d+$/.test(id)) throw new ApiError(400, 'Blog ID is invalid'); const blog = await blogByPk(id, actor.clientId); if (!blog) throw new ApiError(404, 'Blog was not found'); if (blog.status === 'unpublished') return serializeBlog(await blogByPk(id, actor.clientId, { include: includeBlog() }), true); if (blog.status !== 'published') throw new ApiError(409, 'Only published blogs can be unpublished'); await blog.update({ status: 'unpublished', unpublishedAt: new Date(), updatedBy: actor.id }); await writeAuthAuditLog({ action: 'BLOG_UNPUBLISHED', adminUserId: actor.id, clientId: actor.clientId, metadata: { blog_id: blog.id, slug: blog.slug } }); return this.getBlog(id, actor); },
+    async moveBlogToTrash(id: string, actor: BlogActor) { if (!/^\d+$/.test(id)) throw new ApiError(400, 'Blog ID is invalid'); const blog = await blogByPk(id, actor.clientId, { include: includeBlog() }); if (!blog) throw new ApiError(404, 'Blog was not found'); assertTrash(actor, blog); if (blog.status === 'trashed') return serializeBlog(blog, true); const previousStatus = blog.status; await blog.update({ statusBeforeTrash: previousStatus, status: 'trashed', trashedAt: new Date(), trashedBy: actor.id, updatedBy: actor.id }); await writeAuthAuditLog({ action: 'BLOG_MOVED_TO_TRASH', adminUserId: actor.id, clientId: actor.clientId, metadata: { blog_id: blog.id, slug: blog.slug, previous_status: previousStatus, new_status: 'trashed' } }); return serializeBlog(await blogByPk(id, actor.clientId, { include: includeBlog() }), true); },
+    async restoreBlog(id: string, actor: BlogActor) { assertRestore(actor); if (!/^\d+$/.test(id)) throw new ApiError(400, 'Blog ID is invalid'); const blog = await blogByPk(id, actor.clientId, { include: includeBlog() }); if (!blog) throw new ApiError(404, 'Blog was not found'); if (blog.status !== 'trashed') return serializeBlog(blog, true); const previous = blog.statusBeforeTrash; const restoredStatus: BlogStatus = previous === 'published' ? 'unpublished' : (previous ?? 'draft'); await blog.update({ status: restoredStatus, statusBeforeTrash: null, trashedAt: null, trashedBy: null, restoredAt: new Date(), restoredBy: actor.id, updatedBy: actor.id }); await writeAuthAuditLog({ action: 'BLOG_RESTORED', adminUserId: actor.id, clientId: actor.clientId, metadata: { blog_id: blog.id, slug: blog.slug, previous_status: previous, new_status: restoredStatus } }); return serializeBlog(await blogByPk(id, actor.clientId, { include: includeBlog() }), true); },
 
-    async getPublicBlogBySlug(slug: string) {
+    async getPublicBlogBySlug(slug: string, clientId: string) {
       const normalizedSlug = slug.trim().toLowerCase();
       const blog = await Blog.findOne({
-        where: { slug: normalizedSlug, status: 'published' },
+        where: { clientId, slug: normalizedSlug, status: 'published' },
         include: includeBlog()
       });
       if (!blog) throw new ApiError(404, 'Published blog post was not found');
@@ -724,14 +727,14 @@ export function createBlogService() {
       if (!data.currentPublishedVersion && !data.current_published_version) {
         throw new ApiError(404, 'Published version is unavailable');
       }
-      const mediaMap = await buildMediaMapForBlogs([blog]);
+      const mediaMap = await buildMediaMapForBlogs([blog], clientId, undefined, true);
       return serializePublicBlog(blog, mediaMap);
     },
 
-    async listPublicBlogs(rawQuery: unknown) {
+    async listPublicBlogs(rawQuery: unknown, clientId: string) {
       const query = publicBlogListQuerySchema.parse(rawQuery);
       const include = includeBlog();
-      const where: Record<string | symbol, unknown> = { status: 'published' };
+      const where: Record<string | symbol, unknown> = { clientId, status: 'published' };
       if (query.search) {
         const like = `%${query.search.replace(/[%_\\]/g, '\\$&')}%`;
         where[Op.or] = [
@@ -754,7 +757,7 @@ export function createBlogService() {
         distinct: true
       });
 
-      const mediaMap = await buildMediaMapForBlogs(result.rows);
+      const mediaMap = await buildMediaMapForBlogs(result.rows, clientId, undefined, true);
 
       return {
         items: result.rows.map((blog) => serializePublicBlog(blog, mediaMap)),

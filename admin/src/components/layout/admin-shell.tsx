@@ -1,15 +1,18 @@
 'use client';
 
-import { ChevronDown, ChevronRight, LogOut, Menu, ShieldCheck, X } from 'lucide-react';
+import { ArrowLeftRight, ChevronDown, ChevronRight, LogOut, Menu, ShieldCheck, X } from 'lucide-react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '@/components/auth/auth-provider';
 import { navigation } from '@/constants/navigation';
+import { useBranding } from '@/components/branding/branding-provider';
+import config from '@/lib/config';
+import { PLATFORM_HOME, WORKSPACE_PICKER } from '@/lib/workspace-routes';
 
 function initials(name?: string | null) {
-  if (!name) return 'PE';
-  return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join('') || 'PE';
+  if (!name) return 'U';
+  return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join('') || 'U';
 }
 
 export function AdminShell({ children }: Readonly<{ children: React.ReactNode }>) {
@@ -18,10 +21,13 @@ export function AdminShell({ children }: Readonly<{ children: React.ReactNode }>
   const [loggingOut, setLoggingOut] = useState(false);
   const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({});
   const pathname = usePathname() ?? '/dashboard';
-  const { admin, logout } = useAuth();
+  const { admin, logout, hasCapability, workspaceContext, leaveWorkspace } = useAuth();
+  const router = useRouter();
+  const { branding } = useBranding();
+  const workspaceName = branding.name ?? workspaceContext?.client.name ?? 'Workspace';
   const menuRef = useRef<HTMLDivElement>(null);
   const adminInitials = useMemo(() => initials(admin?.name), [admin?.name]);
-  const visibleNavigation = useMemo(() => navigation.filter((item) => !admin?.role || item.allowedRoles.includes(admin.role)), [admin?.role]);
+  const visibleNavigation = useMemo(() => navigation.filter((item) => hasCapability(item.capability)), [hasCapability]);
   const activeNavItem = visibleNavigation.find((item) => item.href === '/dashboard' ? pathname === '/dashboard' : pathname.startsWith(item.href));
 
   useEffect(() => {
@@ -64,6 +70,13 @@ export function AdminShell({ children }: Readonly<{ children: React.ReactNode }>
     return () => document.removeEventListener('keydown', closeUserMenu);
   }, []);
 
+  async function handleSwitchWorkspace() {
+    setUserMenuOpen(false);
+    // Leaving clears the verified workspace (and all tenant state) before any other client can be opened.
+    await leaveWorkspace().catch(() => undefined);
+    router.replace(admin?.platformRole === 'super_admin' ? PLATFORM_HOME : WORKSPACE_PICKER);
+  }
+
   async function handleLogout() {
     if (loggingOut) return;
     setLoggingOut(true);
@@ -79,8 +92,11 @@ export function AdminShell({ children }: Readonly<{ children: React.ReactNode }>
       <aside id="admin-navigation" aria-label="Admin sidebar" className={`fixed inset-y-0 left-0 z-40 flex w-[248px] flex-col border-r border-slate-800 bg-slate-950 text-slate-100 shadow-xl transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 lg:shadow-none ${mobileOpen ? 'translate-x-0' : '-translate-x-full'}`}>
         <div className="flex h-16 items-center justify-between border-b border-slate-800 px-5">
           <Link href="/dashboard" className="focus-ring flex items-center gap-2 rounded-lg">
-            <span className="flex h-9 w-24 shrink-0 items-center rounded-lg bg-white px-2"><img src="/assets/pixel-eye-logo.png" alt="Pixel Eye" className="h-auto w-full" /></span>
-            <span><span className="block text-[10px] font-bold uppercase tracking-[0.18em] text-sky-400">Pixel Eye</span><span className="block whitespace-nowrap text-sm font-bold text-white">Eye Care CMS</span></span>
+            {branding.logoUrl
+              // eslint-disable-next-line @next/next/no-img-element
+              ? <img src={branding.logoUrl} alt={`${workspaceName} logo`} className="h-9 w-9 shrink-0 rounded-lg bg-white object-contain" />
+              : <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-[var(--brand-primary)] text-[var(--brand-primary-contrast)] ring-1 ring-white/20"><ShieldCheck size={18} aria-hidden="true" /></span>}
+            <span className="min-w-0"><span className="block truncate text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">{config.appName}</span><span className="block max-w-36 truncate text-sm font-bold text-white">{workspaceName}</span></span>
           </Link>
           <button type="button" className="focus-ring rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white lg:hidden" onClick={() => setMobileOpen(false)} aria-label="Close menu"><X size={18} aria-hidden="true" /></button>
         </div>
@@ -98,7 +114,7 @@ export function AdminShell({ children }: Readonly<{ children: React.ReactNode }>
                     <button
                       type="button"
                       onClick={() => setExpandedMenus(prev => ({ ...prev, [href]: !isExpanded }))}
-                      className={`focus-ring flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-sm font-semibold transition-colors ${active ? 'bg-sky-500 text-white' : 'text-slate-300 hover:bg-slate-900 hover:text-white'}`}
+                      className={`focus-ring flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-sm font-semibold transition-colors ${active ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-contrast)] ring-1 ring-white/20' : 'text-slate-300 hover:bg-slate-900 hover:text-white'}`}
                     >
                       <div className="flex items-center gap-3">
                         <Icon size={18} aria-hidden="true" />
@@ -111,7 +127,7 @@ export function AdminShell({ children }: Readonly<{ children: React.ReactNode }>
                       />
                     </button>
                   ) : (
-                    <Link href={href} onClick={() => setMobileOpen(false)} aria-current={active ? 'page' : undefined} className={`focus-ring flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-semibold transition-colors ${active ? 'bg-sky-500 text-white' : 'text-slate-300 hover:bg-slate-900 hover:text-white'}`}>
+                    <Link href={href} onClick={() => setMobileOpen(false)} aria-current={active ? 'page' : undefined} className={`focus-ring flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-semibold transition-colors ${active ? 'bg-[var(--brand-primary)] text-[var(--brand-primary-contrast)] ring-1 ring-white/20' : 'text-slate-300 hover:bg-slate-900 hover:text-white'}`}>
                       <Icon size={18} aria-hidden="true" />
                       <span>{label}</span>
                     </Link>
@@ -144,7 +160,7 @@ export function AdminShell({ children }: Readonly<{ children: React.ReactNode }>
         <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between border-b border-slate-200 bg-white/95 px-4 backdrop-blur sm:px-6 lg:px-8">
           <div className="flex min-w-0 items-center gap-3">
             <button type="button" className="focus-ring grid h-9 w-9 place-items-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 lg:hidden" onClick={() => setMobileOpen(true)} aria-label="Open menu" aria-controls="admin-navigation" aria-expanded={mobileOpen}><Menu size={18} aria-hidden="true" /></button>
-            <div className="flex min-w-0 items-center gap-2 text-sm"><span className="hidden text-slate-500 sm:inline">Pixel Eye Admin</span><ChevronRight size={14} className="hidden text-slate-300 sm:block" aria-hidden="true" /><span className="truncate font-semibold text-slate-900">{activeNavItem?.label ?? 'Admin'}</span></div>
+            <div className="flex min-w-0 items-center gap-2 text-sm"><span className="hidden max-w-48 truncate text-slate-500 sm:inline">{workspaceName}</span><ChevronRight size={14} className="hidden text-slate-300 sm:block" aria-hidden="true" /><span className="truncate font-semibold text-slate-900">{activeNavItem?.label ?? 'Admin'}</span></div>
           </div>
 
           <div className="relative" ref={menuRef}>
@@ -153,7 +169,7 @@ export function AdminShell({ children }: Readonly<{ children: React.ReactNode }>
               <span className="hidden text-left sm:block"><span className="block max-w-40 truncate text-xs font-bold text-slate-900">{admin?.name ?? 'Admin'}</span><span className="block text-[10px] capitalize text-slate-500">{admin?.role?.replace('_', ' ') ?? 'User'}</span></span>
               <ChevronDown size={14} className={`text-slate-400 transition-transform ${userMenuOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
             </button>
-            {userMenuOpen && <div role="menu" className="absolute right-0 mt-2 w-56 rounded-xl border border-slate-200 bg-white p-2 shadow-xl"><div className="border-b border-slate-100 px-2 py-2"><p className="truncate text-sm font-bold text-slate-900">{admin?.name ?? 'Administrator'}</p><p className="truncate text-xs text-slate-500">{admin?.email ?? ''}</p></div><button type="button" role="menuitem" onClick={() => void handleLogout()} disabled={loggingOut} className="focus-ring mt-1 flex w-full items-center gap-2 rounded-lg px-2 py-2 text-sm font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-50"><LogOut size={15} aria-hidden="true" />{loggingOut ? 'Signing out...' : 'Sign out'}</button></div>}
+            {userMenuOpen && <div role="menu" className="absolute right-0 mt-2 w-56 rounded-xl border border-slate-200 bg-white p-2 shadow-xl"><div className="border-b border-slate-100 px-2 py-2"><p className="truncate text-sm font-bold text-slate-900">{admin?.name ?? 'Administrator'}</p><p className="truncate text-xs text-slate-500">{admin?.email ?? ''}</p></div>{admin?.platformRole === 'super_admin' && <button type="button" role="menuitem" onClick={() => void handleSwitchWorkspace()} className="focus-ring mt-1 flex w-full items-center gap-2 rounded-lg px-2 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"><ArrowLeftRight size={15} aria-hidden="true" />Switch workspace</button>}<button type="button" role="menuitem" onClick={() => void handleLogout()} disabled={loggingOut} className="focus-ring mt-1 flex w-full items-center gap-2 rounded-lg px-2 py-2 text-sm font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-50"><LogOut size={15} aria-hidden="true" />{loggingOut ? 'Signing out...' : 'Sign out'}</button></div>}
           </div>
         </header>
         <main id="main-content" className="mx-auto w-full max-w-[1440px] min-w-0 overflow-x-clip p-4 sm:p-6 lg:p-8">{children}</main>

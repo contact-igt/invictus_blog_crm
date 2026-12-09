@@ -5,6 +5,7 @@ import { readCookie } from '../admin/auth/auth-cookie.service.js';
 import { sendSuccess } from '../../utils/api-response.js';
 import { submitFeedback, getFeedbackSummaryForPublishedVersion, hashVisitorKey, hashUserAgent } from './feedback.service.js';
 import { z } from 'zod';
+import { publicClientId } from '../../middlewares/public-client.js';
 
 const FEEDBACK_VISITOR_COOKIE = 'feedback_visitor_id';
 
@@ -64,7 +65,7 @@ export function createPublicFeedbackController() {
         const visitorKeyHash = hashVisitorKey(visitorKey);
         const userAgentHash = userAgent ? hashUserAgent(userAgent) : undefined;
 
-        const result = await submitFeedback(slug, payload.response, visitorKeyHash, userAgentHash);
+        const result = await submitFeedback(publicClientId(request), slug, payload.response, visitorKeyHash, userAgentHash);
 
         // Set visitor cookie
         response.cookie(FEEDBACK_VISITOR_COOKIE, visitorKey, getVisitorCookieOptions(request));
@@ -82,7 +83,7 @@ export function createPublicFeedbackController() {
           return sendSuccess(response, 'Invalid request', { success: false, error: 'Missing blog slug' }, 400);
         }
 
-        const summary = await getFeedbackSummaryForPublishedVersion(slug);
+        const summary = await getFeedbackSummaryForPublishedVersion(publicClientId(request), slug);
         return sendSuccess(response, 'Feedback summary retrieved', summary);
       } catch (error) {
         next(error);

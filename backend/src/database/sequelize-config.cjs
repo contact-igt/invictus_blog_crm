@@ -1,4 +1,5 @@
 require('dotenv').config();
+require('dotenv').config({ path: '.env.test' }); // TEST_DB_* only; dotenv never overrides existing variables
 
 const requestedStage = process.env.APP_STAGE || (process.env.NODE_ENV === 'production' ? 'production' : 'local');
 const appStage = requestedStage === 'dev' ? 'development' : requestedStage === 'prod' ? 'production' : requestedStage;
@@ -34,8 +35,21 @@ const shared = {
   logging: false
 };
 
+const TEST_DATABASE_NAME = 'invictus_blog_crm_test';
+
+// Test database settings come ONLY from TEST_DB_* (never the development or production variables) and are validated on access.
+function testConfig() {
+  const name = process.env.TEST_DB_NAME || '';
+  const host = process.env.TEST_DB_HOST || '127.0.0.1';
+  const user = process.env.TEST_DB_USER || '';
+  if (name !== TEST_DATABASE_NAME) throw new Error('Refusing to use the test environment: TEST_DB_NAME must be exactly ' + TEST_DATABASE_NAME);
+  if (!['localhost', '127.0.0.1'].includes(host)) throw new Error('Refusing to use the test environment: TEST_DB_HOST must be local');
+  if (!user.startsWith('invictus_test')) throw new Error('Refusing to use the test environment: TEST_DB_USER must be the dedicated test user');
+  return { ...shared, host, port: Number(process.env.TEST_DB_PORT || 3306), username: user, password: process.env.TEST_DB_PASSWORD || '', database: name };
+}
+
 module.exports = {
   development: shared,
-  test: { ...shared, database: process.env.DB_TEST_NAME || '' },
+  get test() { return testConfig(); },
   production: shared
 };

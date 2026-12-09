@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { Columns2, Eye, FilePlus2, Info, LockKeyhole, Rows3 } from 'lucide-react';
 import { useAuth } from '@/components/auth/auth-provider';
+import { canCreateTemplate } from '@/lib/permissions';
 import { CustomTemplatesPanel } from '@/components/blogs/custom-template/custom-templates-panel';
 import { TemplatePreviewRenderer } from '@/components/blogs/templates/template-preview-renderer';
 import { templateTwoSampleBlocks, templateTwoSampleContent, templateTwoSampleHtml } from '@/components/blogs/templates/template-two-sample';
@@ -34,7 +35,7 @@ const templateOneSampleProps = {
   showFeaturedImagePlaceholder: true,
   title: 'A practical guide to protecting your vision',
   excerpt: 'Learn the everyday habits and warning signs that can support lifelong eye health.',
-  author: 'Pixel Eye clinical team',
+  author: 'Editorial team',
   reviewer: 'Dr. Aanya Nair, MBBS, DNB Ophthalmology',
   readingTime: '6 min read',
   breadcrumb: ['Home', 'Health Library', 'Vision care'],
@@ -68,7 +69,6 @@ const templateOneSampleProps = {
   disclaimer: 'The information is for educational purposes and does not replace professional medical advice, diagnosis or treatment.'
 };
 
-function canCreate(role?: string) { return role === 'super_admin' || role === 'editor' || role === 'author'; }
 function layoutLabel(layout: TemplateLibraryItem['layout']) { return layout === 'article_sidebar' ? 'Article + sidebar' : 'Single column'; }
 function usageLabel(template: TemplateLibraryItem) { return template.usage.total_blog_count ? `Used by ${template.usage.total_blog_count} ${template.usage.total_blog_count === 1 ? 'Blog' : 'Blogs'}` : 'Not used by any Blogs yet'; }
 
@@ -78,7 +78,7 @@ function TemplateDiagram({ templateKey }: { templateKey: BlogTemplateKey }) {
 }
 
 export default function TemplatesPage() {
-  const { admin } = useAuth();
+  const { hasCapability } = useAuth();
   const [templates, setTemplates] = useState<TemplateLibraryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -107,7 +107,7 @@ export default function TemplatesPage() {
   }
 
   return <div className="space-y-7">
-    <PageHeader title="Templates" description="Choose a controlled layout for Pixel Eye Blog articles." />
+    <PageHeader title="Templates" description="Choose a controlled layout for your blog articles." />
     {error && <Alert variant="error" action={<Button variant="outline" size="sm" onClick={() => void load()}>Retry</Button>}>{error}</Alert>}
 
     <section aria-labelledby="system-templates-heading">
@@ -122,7 +122,7 @@ export default function TemplatesPage() {
               <dl className="mt-4 rounded-xl bg-slate-50 p-3 text-xs"><div><dt className="text-slate-500">Layout</dt><dd className="mt-1 font-bold text-slate-800">{layoutLabel(template.layout)}</dd></div></dl>
               <div className="mt-4 border-t border-slate-100 pt-4"><p className="text-sm font-bold text-slate-800">{usageLabel(template)}</p><p className="mt-1 text-xs text-slate-500">{template.usage.draft_count} Drafts | {template.usage.published_count} Published Blogs</p></div>
               <p className="mt-3 text-xs text-slate-500">This system template cannot be edited or deleted.</p>
-              <div className="mt-auto grid gap-2 pt-5 sm:grid-cols-2"><Button variant="outline" size="sm" onClick={() => setPreview(template)}><Eye size={15} aria-hidden="true" />View Preview</Button><Button variant="outline" size="sm" onClick={() => void openDetails(template)} disabled={detailLoading}><Info size={15} aria-hidden="true" />View Details</Button>{canCreate(admin?.role) && <Link href={`/blogs/create?template=${template.key}`} className="focus-ring inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-sky-600 bg-sky-600 px-3 text-xs font-semibold text-white hover:bg-sky-700 sm:col-span-2"><FilePlus2 size={15} aria-hidden="true" />Create Blog with this Template</Link>}</div>
+              <div className="mt-auto grid gap-2 pt-5 sm:grid-cols-2"><Button variant="outline" size="sm" onClick={() => setPreview(template)}><Eye size={15} aria-hidden="true" />View Preview</Button><Button variant="outline" size="sm" onClick={() => void openDetails(template)} disabled={detailLoading}><Info size={15} aria-hidden="true" />View Details</Button>{canCreateTemplate(hasCapability) && <Link href={`/blogs/create?template=${template.key}`} className="focus-ring inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-sky-600 bg-sky-600 px-3 text-xs font-semibold text-white hover:bg-sky-700 sm:col-span-2"><FilePlus2 size={15} aria-hidden="true" />Create Blog with this Template</Link>}</div>
             </div>
           </Card>)}
         </div>
@@ -146,7 +146,7 @@ export default function TemplatesPage() {
         showFeaturedImagePlaceholder
         html={preview.key === 'template_2' ? templateTwoSampleHtml : sampleHtml}
         updatedAt="2026-07-23T00:00:00Z"
-        {...(preview.key === 'template_1' ? templateOneSampleProps : { title: 'A practical guide to protecting your vision', excerpt: 'Learn the everyday habits and warning signs that can support lifelong eye health.', author: 'Pixel Eye clinical team' })}
+        {...(preview.key === 'template_1' ? templateOneSampleProps : { title: 'A practical guide to protecting your vision', excerpt: 'Learn the everyday habits and warning signs that can support lifelong eye health.', author: 'Editorial team' })}
       /></div>}
     </Modal>
   </div>;

@@ -48,6 +48,8 @@ vi.mock('../src/config/database.js', () => ({
   sequelize: { transaction: vi.fn() }
 }));
 
+vi.mock('../src/modules/newsletters/newsletter-tenant.service.js', () => ({ getNewsletterTenantConfig: vi.fn(async () => ({ clientId: '7', brand: { name: 'Tenant', websiteUrl: 'https://tenant.example', logoUrl: null } })), senderMailOptions: () => ({ from: { name: 'Tenant', address: 'news@example.com' } }), tenantLink: (_c: unknown, path: string, token: string) => 'https://tenant.example' + path + '?token=' + token, tenantBlogUrl: () => 'https://tenant.example/blog/x' }));
+
 import { createAdminSubscriberController } from '../src/modules/newsletters/admin-subscriber.controller.js';
 
 function response() {
@@ -65,6 +67,7 @@ async function exportCsv(query: Record<string, unknown> = {}, requestOverrides: 
   const request = {
     query,
     authenticatedAdmin: { id: 'admin-1', role: 'editor' },
+    tenantContext: { clientId: '7', clientPublicId: 'pub-7', tenantRole: 'editor' },
     ...requestOverrides
   };
 

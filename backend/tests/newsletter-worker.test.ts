@@ -54,11 +54,11 @@ vi.mock('../src/modules/newsletters/newsletter-delivery.model.js', () => ({
 }));
 
 vi.mock('../src/modules/newsletters/newsletter-subscriber.model.js', () => ({
-  NewsletterSubscriber: { findByPk: mocks.subscriberFindByPk }
+  NewsletterSubscriber: { findByPk: mocks.subscriberFindByPk, findOne: mocks.subscriberFindByPk }
 }));
 
 vi.mock('../src/modules/newsletters/newsletter-campaign.model.js', () => ({
-  NewsletterCampaign: { findByPk: mocks.campaignFindByPk }
+  NewsletterCampaign: { findByPk: mocks.campaignFindByPk, findOne: mocks.campaignFindByPk }
 }));
 
 vi.mock('../src/modules/blogs/blog.model.js', () => ({ Blog: class Blog {} }));
@@ -83,6 +83,13 @@ vi.mock('../src/modules/newsletters/email-templates.js', () => ({
   })
 }));
 
+vi.mock('../src/modules/newsletters/newsletter-tenant.service.js', () => ({
+  getNewsletterTenantConfig: vi.fn(async () => ({ clientId: '7', websiteUrl: 'https://tenant.example', brand: { name: 'Tenant', websiteUrl: 'https://tenant.example', logoUrl: null } })),
+  NewsletterConfigError: class NewsletterConfigError extends Error { missing: string[] = []; },
+  senderMailOptions: () => ({ from: { name: 'Tenant', address: 'newsletter@example.com' } }),
+  tenantBlogUrl: (_c: unknown, slug: string) => 'https://tenant.example/blog/' + slug,
+  tenantLink: (_c: unknown, path: string, token: string) => 'https://tenant.example' + path + '?token=' + token
+}));
 vi.mock('../src/modules/newsletters/unsubscribe-token.service.js', () => ({
   createUnsubscribeToken: () => 'unsubscribe-token'
 }));
@@ -117,6 +124,7 @@ import {
 
 const claimedDelivery = {
   id: 'delivery-1',
+  client_id: '7',
   campaign_id: 'campaign-1',
   subscriber_id: 'subscriber-1',
   attempt_count: 0,

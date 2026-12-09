@@ -68,7 +68,7 @@ export interface DashboardStats {
 
 export function createDashboardService() {
   return {
-    async getDashboardStats(): Promise<DashboardStats> {
+    async getDashboardStats(clientId: string): Promise<DashboardStats> {
       const [
         publishedBlogsCount,
         draftBlogsCount,
@@ -83,13 +83,14 @@ export function createDashboardService() {
         recentBlogRows,
         recentMediaRows
       ] = await Promise.all([
-        Blog.count({ where: { status: 'published' } }),
-        Blog.count({ where: { status: 'draft' } }),
-        Blog.count({ where: { status: 'trashed' } }),
-        MediaAsset.count({ where: { status: 'active' } }),
-        MediaAsset.sum('fileSize', { where: { status: 'active' } }),
+        Blog.count({ where: { clientId, status: 'published' } }),
+        Blog.count({ where: { clientId, status: 'draft' } }),
+        Blog.count({ where: { clientId, status: 'trashed' } }),
+        MediaAsset.count({ where: { clientId, status: 'active' } }),
+        MediaAsset.sum('fileSize', { where: { clientId, status: 'active' } }),
         MediaAsset.count({
           where: {
+            clientId,
             status: 'active',
             [Op.or]: [
               { altText: null },
@@ -97,11 +98,12 @@ export function createDashboardService() {
             ]
           }
         }),
-        MediaAsset.count({ where: { status: { [Op.in]: ['trashed', 'deleting', 'delete_failed'] } } }),
-        CustomTemplate.count({ where: { status: 'active' } }),
-        CustomTemplate.count({ where: { status: 'draft' } }),
-        CustomTemplate.count({ where: { status: 'archived' } }),
+        MediaAsset.count({ where: { clientId, status: { [Op.in]: ['trashed', 'deleting', 'delete_failed'] } } }),
+        CustomTemplate.count({ where: { clientId, status: 'active' } }),
+        CustomTemplate.count({ where: { clientId, status: 'draft' } }),
+        CustomTemplate.count({ where: { clientId, status: 'archived' } }),
         Blog.findAll({
+          where: { clientId },
           limit: 5,
           order: [['updatedAt', 'DESC']],
           attributes: ['id', 'slug', 'status', 'createdAt', 'updatedAt'],
@@ -112,7 +114,7 @@ export function createDashboardService() {
           ]
         }),
         MediaAsset.findAll({
-          where: { status: 'active' },
+          where: { clientId, status: 'active' },
           limit: 6,
           order: [['createdAt', 'DESC']],
           attributes: ['id', 'originalFileName', 'purpose', 'altText', 'originalUrl', 'variantsJson', 'fileSize', 'createdAt']
@@ -123,7 +125,7 @@ export function createDashboardService() {
       const systemTemplateCount = listBlogTemplates().length;
       let insights: DashboardInsights;
       try {
-        insights = await getDashboardInsights();
+        insights = await getDashboardInsights(clientId);
       } catch (error) {
         logger.warn({ err: error }, 'Dashboard insights are temporarily unavailable');
         insights = createEmptyDashboardInsights();

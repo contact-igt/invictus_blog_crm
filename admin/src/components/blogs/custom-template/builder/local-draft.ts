@@ -1,4 +1,15 @@
 import type { CustomTemplateLayoutConfigV1 } from '../custom-template.types';
+import { getActiveWorkspaceId } from '@/services/workspace-store';
+
+/**
+ * Drafts are namespaced by the verified workspace, so one client's draft can never be loaded (or overwritten) while another
+ * client is active. Without an active workspace nothing is read or written (callers already catch storage errors).
+ */
+function scopedKey(key: string): string {
+  const workspaceId = getActiveWorkspaceId();
+  if (!workspaceId) throw new Error('No active workspace for local drafts');
+  return `${key}::ws:${workspaceId}`;
+}
 
 export const LOCAL_DRAFT_KEY = 'pixel-eye-custom-template-builder-draft-v1';
 export const NEW_CUSTOM_TEMPLATE_DRAFT_KEY = 'pixel-eye-custom-template-builder-new-v1';
@@ -137,7 +148,7 @@ export function saveLocalDraft(layoutConfig: CustomTemplateLayoutConfigV1, key: 
       return;
     }
 
-    sessionStorage.setItem(key, JSON.stringify(payload));
+    sessionStorage.setItem(scopedKey(key), JSON.stringify(payload));
   } catch (err) {
     console.error('Failed to save draft to storage:', err);
   }
@@ -145,14 +156,14 @@ export function saveLocalDraft(layoutConfig: CustomTemplateLayoutConfigV1, key: 
 
 export function loadLocalDraft(key: string = LOCAL_DRAFT_KEY): LocalDraftPayload | null {
   try {
-    const stored = sessionStorage.getItem(key);
+    const stored = sessionStorage.getItem(scopedKey(key));
     if (!stored) return null;
 
     const parsed = JSON.parse(stored);
     const check = validateLevel1StructuralSafety(parsed);
     if (!check.valid) {
       console.warn('Rejected corrupt or unsafe local draft: ' + (check.error || 'unknown'));
-      sessionStorage.removeItem(key);
+      sessionStorage.removeItem(scopedKey(key));
       return null;
     }
 
@@ -177,7 +188,7 @@ export function saveNewCustomTemplateDraft(payload: Omit<NewCustomTemplateDraftP
       return;
     }
 
-    sessionStorage.setItem(key, JSON.stringify(fullPayload));
+    sessionStorage.setItem(scopedKey(key), JSON.stringify(fullPayload));
   } catch (err) {
     console.error('Failed to save new draft to storage:', err);
   }
@@ -185,14 +196,14 @@ export function saveNewCustomTemplateDraft(payload: Omit<NewCustomTemplateDraftP
 
 export function loadNewCustomTemplateDraft(key: string = NEW_CUSTOM_TEMPLATE_DRAFT_KEY): NewCustomTemplateDraftPayload | null {
   try {
-    const stored = sessionStorage.getItem(key);
+    const stored = sessionStorage.getItem(scopedKey(key));
     if (!stored) return null;
 
     const parsed = JSON.parse(stored);
     const check = validateLevel1StructuralSafety(parsed);
     if (!check.valid) {
       console.warn('Rejected corrupt or unsafe local new draft: ' + (check.error || 'unknown'));
-      sessionStorage.removeItem(key);
+      sessionStorage.removeItem(scopedKey(key));
       return null;
     }
 
@@ -204,7 +215,7 @@ export function loadNewCustomTemplateDraft(key: string = NEW_CUSTOM_TEMPLATE_DRA
 
 export function clearLocalDraft(key: string = LOCAL_DRAFT_KEY): void {
   try {
-    sessionStorage.removeItem(key);
+    sessionStorage.removeItem(scopedKey(key));
   } catch (err) {
     console.error('Failed to clear local draft:', err);
   }

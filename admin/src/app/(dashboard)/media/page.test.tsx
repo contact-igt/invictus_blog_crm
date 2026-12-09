@@ -13,7 +13,10 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(query)
 }));
 
-vi.mock('@/components/auth/auth-provider', () => ({ useAuth: () => authMock }));
+vi.mock('@/components/auth/auth-provider', async () => {
+  const { withCaps } = await import('@/test/auth-caps');
+  return { useAuth: () => withCaps(authMock) };
+});
 
 const media = { id: '1', purpose: 'hero', alt_text: 'Alt', original_file_name: 'hero.jpg', storage_provider: 'cloudflare_r2', original_url: 'https://media.example.com/original.webp', variants: { thumbnail: { url: 'https://media.example.com/thumb.webp', width: 200, height: 200, size_bytes: 100, mime_type: 'image/webp' }, content: { url: 'https://media.example.com/content.webp', width: 800, height: 600, size_bytes: 200, mime_type: 'image/webp' } }, width: 800, height: 600, file_size: 2048, output_mime_type: 'image/webp', status: 'active', uploaded_by: { id: '1', name: 'Admin' }, created_at: '2026-07-22T00:00:00Z', updated_at: '2026-07-22T00:00:00Z' };
 const trashedMedia = { ...media, status: 'trashed', trashed_by: { id: '1', name: 'Admin' }, trashed_at: '2026-07-22T00:00:00Z', purge_after: '2026-08-21T00:00:00Z', days_remaining: 30 };
@@ -111,7 +114,8 @@ describe('MediaPage', () => {
     expect(screen.queryByRole('dialog', { name: /Upload Media Asset/ })).not.toBeInTheDocument();
     const uploadBody = fetchMock.mock.calls[1][1].body as FormData;
     expect(uploadBody.get('purpose')).toBe('hero');
-    expect(uploadBody.get('client_id')).toMatch(/^\d{19}$/);
+    expect(uploadBody.get('upload_idempotency_key')).toMatch(/^\d{19}$/);
+    expect(uploadBody.has('client_id')).toBe(false);
     expect(fetchMock).toHaveBeenNthCalledWith(3, expect.stringContaining('/media/assets?page=1&limit=24&sort_by=created_at&sort_order=desc'), expect.anything());
     await user.click(screen.getByRole('button', { name: /Move hero.jpg to trash/ }));
     expect(screen.getByText('Move media asset to Trash?')).toBeInTheDocument();

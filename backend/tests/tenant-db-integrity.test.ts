@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import mysql from 'mysql2/promise';
+import { configureTestEnvironment, createTestDatabaseGuard } from './helpers/test-database.js';
 
 // Opt-in: talks to the real local MariaDB. Every case runs in a transaction that is always rolled back.
 //   RUN_DB_INTEGRITY=1 npx vitest run tests/tenant-db-integrity.test.ts
@@ -47,23 +48,23 @@ async function seed() {
   return { clientA, clientB, user, media, blog, version, template, templateVersion, subscriber, campaign, tag };
 }
 
+const guard = createTestDatabaseGuard();
 const run = (sql: string, params: unknown[] = []) => conn.query(sql, params);
 
 (enabled ? describe : describe.skip)('tenant database integrity (rollback-only)', () => {
   beforeAll(async () => {
-    process.loadEnvFile('.env');
-    const stage = process.env.APP_STAGE || 'local';
-    const pick = (key: string, fallback = '') => process.env[`${stage.toUpperCase()}_${key}`] ?? process.env[key] ?? fallback;
-    const cfg = { host: pick('DB_HOST', '127.0.0.1'), port: Number(pick('DB_PORT', '3306')), database: pick('DB_NAME'), username: pick('DB_USER'), password: pick('DB_PASSWORD') };
-    if (stage !== 'local' || cfg.database !== 'invictus_blog_crm' || !['localhost', '127.0.0.1'].includes(cfg.host)) throw new Error('Refusing to run integrity tests against an unexpected database');
-    conn = await mysql.createConnection({ host: cfg.host, port: cfg.port, user: cfg.username, password: cfg.password, database: cfg.database });
+    const cfg = configureTestEnvironment();
+    await guard.verify();
+    await guard.reset();
+    conn = await mysql.createConnection({ host: cfg.host, port: cfg.port, user: cfg.user, password: cfg.password, database: cfg.name });
     expect(Object.values(await counts()).every((n) => n === 0)).toBe(true);
   });
 
   afterAll(async () => {
-    if (!conn) return;
-    expect(Object.values(await counts()).every((n) => n === 0)).toBe(true);
-    await conn.end();
+    if (conn) {
+      try { expect(Object.values(await counts()).every((n) => n === 0)).toBe(true); } finally { await conn.end(); }
+    }
+    await guard.close();
   });
 
   it('rejects cross-client blog/media associations', () => sandbox(async (s) => {

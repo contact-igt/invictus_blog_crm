@@ -1,14 +1,12 @@
-import { FileText, Gauge, Image, LayoutTemplate, Mail, Users, type LucideIcon } from 'lucide-react';
-import type { AdminRole } from '@/types/auth';
-
-export const adminRoles: readonly AdminRole[] = ['super_admin', 'editor', 'author', 'viewer'];
+import { FileText, Gauge, Image, LayoutTemplate, Mail, Settings, type LucideIcon } from 'lucide-react';
 
 export interface NavigationItem {
   label: string;
   href: string;
   icon: LucideIcon;
   available: boolean;
-  allowedRoles: readonly AdminRole[];
+  /** Backend capability that makes the item visible (UI only; the backend enforces access). */
+  capability: string;
   children?: {
     label: string;
     href: string;
@@ -16,19 +14,20 @@ export interface NavigationItem {
 }
 
 export const navigation: readonly NavigationItem[] = [
-  { label: 'Dashboard', href: '/dashboard', icon: Gauge, available: true, allowedRoles: adminRoles },
-  { label: 'Blogs', href: '/blogs', icon: FileText, available: true, allowedRoles: adminRoles },
-  { label: 'Media Library', href: '/media', icon: Image, available: true, allowedRoles: adminRoles },
-  { label: 'Templates', href: '/templates', icon: LayoutTemplate, available: true, allowedRoles: adminRoles },
+  { label: 'Dashboard', href: '/dashboard', icon: Gauge, available: true, capability: 'workspace:read' },
+  { label: 'Blogs', href: '/blogs', icon: FileText, available: true, capability: 'blog:read' },
+  { label: 'Media Library', href: '/media', icon: Image, available: true, capability: 'media:read' },
+  { label: 'Templates', href: '/templates', icon: LayoutTemplate, available: true, capability: 'template:read' },
   { 
     label: 'Newsletter', 
     href: '/newsletter/campaigns', 
     icon: Mail, 
     available: true, 
-    allowedRoles: ['super_admin', 'editor'],
+    capability: 'newsletter:manage',
     children: [
       { label: 'Campaigns', href: '/newsletter/campaigns' },
       { label: 'Subscribers', href: '/newsletter/subscribers' }
     ]
   },
+  { label: 'Settings', href: '/settings', icon: Settings, available: true, capability: 'settings:read' },
 ];

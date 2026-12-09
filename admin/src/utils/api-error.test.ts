@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { getSafeApiErrorMessage } from './api-error';
 
 describe('getSafeApiErrorMessage', () => {
+  it('gives actionable setup errors without requiring a sender name', () => {
+    expect(getSafeApiErrorMessage({ status: 503, data: { code: 'NEWSLETTER_SENDER_NOT_CONFIGURED', missing: ['website_url'] } })).toBe('A Client Admin must set the website URL in Settings.');
+    expect(getSafeApiErrorMessage({ status: 503, data: { code: 'NEWSLETTER_SENDER_NOT_CONFIGURED', missing: ['smtp'] } })).toBe('A platform administrator must configure the shared email service.');
+  });
   it('uses the safe backend reason from a fetch ApiClientError conflict', () => {
     expect(getSafeApiErrorMessage({
       name: 'ApiClientError',

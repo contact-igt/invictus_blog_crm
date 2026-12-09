@@ -1,7 +1,7 @@
 import type { CookieOptions, Request, Response } from 'express';
 import { env } from '../../../config/environment.js';
 
-export const refreshCookieName = 'pe_refresh_token';
+export const refreshCookieName = env.REFRESH_COOKIE_NAME;
 
 function isLocalHostname(hostname: string): boolean {
   return ['localhost', '127.0.0.1', '::1'].includes(hostname);

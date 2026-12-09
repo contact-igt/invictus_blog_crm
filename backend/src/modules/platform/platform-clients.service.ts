@@ -1,9 +1,13 @@
 import { Op, UniqueConstraintError, type Transaction } from 'sequelize';
+import { randomBytes } from 'node:crypto';
 import { sequelize } from '../../config/database.js';
 import { ApiError } from '../../utils/api-error.js';
 import { AdminUserClient } from '../../database/tables/admin-user-clients.table.js';
 import { Client, type ClientStatus } from '../../database/tables/clients.table.js';
 import { SystemSetting } from '../../database/tables/system-settings.table.js';
+import { AdminUser } from '../auth/index.js';
+import { hashPassword } from '../../services/security/password.service.js';
+import { neutralBrandDefaults } from '../settings/settings.definitions.js';
 import '../admin/tenant/tenant-context.js';
 import { writeAuthAuditLog } from '../admin/auth/auth-audit.service.js';
 import { clearWorkspaceForClient } from '../admin/auth/auth-session-lifecycle.service.js';
@@ -48,37 +52,89 @@ async function assertNoCollision(input: { slug?: string; host?: string | null },
   throw new ApiError(409, 'Client slug or public host already exists', errors);
 }
 
+/** Lowercase ASCII slug (letters, digits, single hyphens) derived from a company name; 'client' when nothing usable remains. */
+export function slugify(name: string): string {
+  const base = name.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 55).replace(/-+$/, '');
+  return base.length >= 2 ? base : 'client';
+}
+
+/** First free slug: base, base-2, base-3, ... Runs inside the creation transaction; the unique index remains the final arbiter. */
+async function generateUniqueSlug(name: string, transaction: Transaction, randomSuffix = false): Promise<string> {
+  const base = slugify(name);
+  if (randomSuffix) return `${base}-${randomBytes(3).toString('hex')}`;
+  const rows = await Client.findAll({ where: { clientSlug: { [Op.like]: `${base}%` } }, attributes: ['clientSlug'], transaction }); // base only contains [a-z0-9-], so no LIKE escaping is needed
+  const taken = new Set(rows.map((row) => row.clientSlug));
+  if (!taken.has(base)) return base;
+  for (let i = 2; i < 1000; i += 1) {
+    const candidate = `${base}-${i}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return `${base}-${randomBytes(3).toString('hex')}`;
+}
+
 function translateUnique(error: unknown): never {
-  if (error instanceof UniqueConstraintError) throw new ApiError(409, 'Client slug or public host already exists');
+  if (error instanceof UniqueConstraintError) {
+    if (error.errors.some((item) => item.path === 'email')) throw new ApiError(409, 'This email already has an account. Create the client and assign the existing user a membership.');
+    throw new ApiError(409, 'Client slug or public host already exists');
+  }
   throw error;
 }
 
 export function createPlatformClientsService() {
   return {
     async create(adminId: string, input: z.infer<typeof createClientSchema>, context: AuthRequestContext = {}) {
-      try {
-        return await sequelize.transaction(async (transaction) => {
-          await assertNoCollision({ slug: input.client_slug, host: input.public_host ?? null }, undefined, transaction);
-          const client = await Client.create({ clientName: input.client_name, clientSlug: input.client_slug, publicHost: input.public_host ?? null, status: input.initial_status }, { transaction });
-          if (input.initial_settings.length > 0) {
-            await SystemSetting.bulkCreate(input.initial_settings.map((setting) => ({
-              clientId: String(client.id),
-              settingKey: setting.setting_key,
-              settingValue: setting.setting_value ?? null,
-              settingGroup: setting.setting_group ?? 'general',
-              isPublic: setting.is_public ?? false
-            })), { transaction });
-          }
-          await writeAuthAuditLog({
-            action: 'CLIENT_CREATED', adminUserId: adminId, clientId: String(client.id), entityType: 'client', entityId: String(client.id),
-            requestId: context.requestId, ip: context.ip, userAgent: context.userAgent,
-            metadata: { client_public_id: client.publicId, client_slug: client.clientSlug, status: client.status, initial_setting_keys: input.initial_settings.map((s) => s.setting_key) }
-          }, transaction);
-          return { client: serializeClient(client) };
-        });
-      } catch (error) {
-        return translateUnique(error);
+      const admin = input.administrator;
+      const manual = admin?.password_method === 'manual';
+      const secret = admin ? (admin.password_method === 'automatic' ? randomBytes(18).toString('base64url') : admin.password) : undefined;
+      const passwordHash = secret ? await hashPassword(secret) : undefined;
+      // Without an explicit slug it is generated from the company name; a rare unique-index race is retried with a random suffix.
+      const attempts = input.client_slug ? 1 : 3;
+      for (let attempt = 0; attempt < attempts; attempt += 1) {
+        try {
+          return await sequelize.transaction(async (transaction) => {
+            const slug = input.client_slug ?? await generateUniqueSlug(input.client_name, transaction, attempt > 0);
+            await assertNoCollision({ slug, host: input.public_host ?? null }, undefined, transaction);
+            if (admin && await AdminUser.findOne({ where: { email: admin.email }, paranoid: false, transaction })) {
+              throw new ApiError(409, 'This email already has an account. Create the client and assign the existing user a membership.', [{ field: 'administrator.email', message: 'Email is already registered' }]);
+            }
+            const client = await Client.create({ clientName: input.client_name, clientSlug: slug, publicHost: input.public_host ?? null, status: input.initial_status }, { transaction });
+            const settings = [...input.initial_settings];
+            for (const [key, value] of Object.entries(neutralBrandDefaults)) if (!settings.some((setting) => setting.setting_key === key)) settings.push({ setting_key: key, setting_value: value, setting_group: 'branding', is_public: true });
+            if (input.website_url) {
+              if (settings.some((setting) => setting.setting_key === 'website_url')) throw new ApiError(400, 'Website URL was supplied twice');
+              settings.push({ setting_key: 'website_url', setting_value: input.website_url, setting_group: 'general', is_public: true });
+            }
+            if (settings.length > 0) {
+              await SystemSetting.bulkCreate(settings.map((setting) => ({
+                clientId: String(client.id),
+                settingKey: setting.setting_key,
+                settingValue: setting.setting_value ?? null,
+                settingGroup: setting.setting_group ?? 'general',
+                isPublic: setting.is_public ?? false
+              })), { transaction });
+            }
+            if (admin && passwordHash) {
+              // A password chosen by the Super Admin is usable immediately; only generated temporary passwords force a change.
+              const user = await AdminUser.create({ name: admin.name, email: admin.email, passwordHash, role: 'viewer', status: 'active', lockedUntil: null, lastLoginAt: null, passwordChangedAt: manual ? new Date() : null }, { transaction });
+              await AdminUserClient.create({ adminUserId: String(user.id), clientId: String(client.id), role: admin.role, status: 'active' }, { transaction });
+              await writeAuthAuditLog({ action: 'ADMIN_USER_CREATED', adminUserId: adminId, clientId: null, entityType: 'admin_user', entityId: String(user.id), requestId: context.requestId, ip: context.ip, userAgent: context.userAgent, metadata: { onboarded_with_client: client.publicId } }, transaction);
+              await writeAuthAuditLog({ action: 'MEMBERSHIP_ASSIGNED', adminUserId: adminId, clientId: String(client.id), entityType: 'admin_user', entityId: String(user.id), requestId: context.requestId, ip: context.ip, userAgent: context.userAgent, metadata: { target_admin_user_id: String(user.id), role: admin.role } }, transaction);
+            }
+            await writeAuthAuditLog({
+              action: 'CLIENT_CREATED', adminUserId: adminId, clientId: String(client.id), entityType: 'client', entityId: String(client.id),
+              requestId: context.requestId, ip: context.ip, userAgent: context.userAgent,
+              metadata: { client_public_id: client.publicId, client_slug: client.clientSlug, status: client.status, initial_setting_keys: input.initial_settings.map((s) => s.setting_key) }
+            }, transaction);
+            // Manually entered passwords are never echoed; only a generated temporary password is returned (once).
+            return { client: serializeClient(client), ...(admin ? { administrator: { name: admin.name, email: admin.email, role: admin.role, ...(!manual && secret ? { temporary_password: secret } : {}) } } : {}) };
+          });
+        } catch (error) {
+          const slugRace = error instanceof UniqueConstraintError && !error.errors.some((item) => item.path === 'email');
+          if (slugRace && !input.client_slug && attempt < attempts - 1) continue;
+          return translateUnique(error);
+        }
       }
+      throw new ApiError(409, 'Could not generate a unique client slug');
     },
 
     async list(query: z.infer<typeof listClientsQuerySchema>) {

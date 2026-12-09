@@ -12,6 +12,8 @@ vi.mock('../src/modules/newsletters/email-templates.js', () => ({ generateVerifi
 vi.mock('../src/modules/newsletters/newsletter-audit.service.js', () => ({ writeNewsletterAuditSafely: mocks.audit }));
 vi.mock('../src/modules/newsletters/unsubscribe-token.service.js', () => ({ createUnsubscribeToken: vi.fn(), verifyUnsubscribeToken: vi.fn() }));
 
+vi.mock('../src/modules/newsletters/newsletter-tenant.service.js', () => ({ getNewsletterTenantConfig: vi.fn(async () => ({ clientId: '7', brand: { name: 'Tenant', websiteUrl: 'https://tenant.example', logoUrl: null } })), senderMailOptions: () => ({ from: { name: 'Tenant', address: 'news@example.com' } }), tenantLink: (_c: unknown, path: string, token: string) => 'https://tenant.example' + path + '?token=' + token }));
+
 import { confirmSubscriberResubscription, requestSubscriberResubscription } from '../src/modules/newsletters/newsletter-subscription.service.js';
 
 function subscriber(status = 'unsubscribed') {
@@ -28,8 +30,8 @@ describe('newsletter resubscription lifecycle', () => {
   });
   it('keeps an unsubscribed subscriber ineligible after sending a new request', async () => {
     const row = subscriber();
-    mocks.findByPk.mockResolvedValue(row);
-    const result = await requestSubscriberResubscription('4', '1');
+    mocks.findOne.mockResolvedValue(row);
+    const result = await requestSubscriberResubscription('7', '4', '1');
     expect(row.get('status')).toBe('unsubscribed');
     expect(row.update).toHaveBeenCalledWith(expect.objectContaining({ resubscriptionTokenHash: expect.any(String), resubscriptionExpiresAt: expect.any(Date) }), expect.anything());
     expect(mocks.sendMail).toHaveBeenCalledTimes(1);
@@ -38,12 +40,12 @@ describe('newsletter resubscription lifecycle', () => {
   it('subscribes only after a valid one-time resubscription token is confirmed', async () => {
     const row = subscriber();
     mocks.findOne.mockResolvedValue(row);
-    const result = await confirmSubscriberResubscription('valid-token');
+    const result = await confirmSubscriberResubscription('7', 'valid-token');
     expect(result.success).toBe(true);
     expect(row.update).toHaveBeenCalledWith(expect.objectContaining({ status: 'subscribed', unsubscribedAt: null, resubscriptionTokenHash: null }), expect.anything());
   });
   it('does not subscribe for an expired or already-used token', async () => {
     mocks.findOne.mockResolvedValue(null);
-    await expect(confirmSubscriberResubscription('expired-token')).rejects.toThrow(/invalid, expired, or already used/);
+    await expect(confirmSubscriberResubscription('7', 'expired-token')).rejects.toThrow(/invalid, expired, or already used/);
   });
 });

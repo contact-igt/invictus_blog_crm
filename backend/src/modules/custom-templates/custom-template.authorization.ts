@@ -5,7 +5,7 @@ function plain(model: any) { return typeof model?.get === 'function' ? model.get
 function ownerId(template: any) { const data = plain(template); return String(data.ownerId ?? data.owner_id); }
 
 export function canManageAll(actor: CustomTemplateActor): boolean {
-  return actor.role === 'super_admin' || actor.role === 'editor';
+  return actor.role === 'super_admin' || actor.role === 'client_admin' || actor.role === 'editor';
 }
 
 function isOwner(actor: CustomTemplateActor, template: any): boolean {
@@ -13,7 +13,7 @@ function isOwner(actor: CustomTemplateActor, template: any): boolean {
 }
 
 export function assertCreate(actor: CustomTemplateActor): void {
-  if (['super_admin', 'editor', 'author'].includes(actor.role)) return;
+  if (['super_admin', 'client_admin', 'editor', 'author'].includes(actor.role)) return;
   throw new ApiError(403, 'Insufficient permissions');
 }
 
@@ -43,6 +43,6 @@ export const assertRestore = assertEdit;
 export const assertDuplicate = assertView;
 
 export function assertPermanentDelete(actor: CustomTemplateActor): void {
-  if (actor.role === 'super_admin') return;
+  if (actor.role === 'super_admin' || actor.role === 'client_admin') return;
   throw new ApiError(403, 'Insufficient permissions');
 }

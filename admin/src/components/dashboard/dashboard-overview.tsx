@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { FileText, HardDrive, LayoutGrid, RefreshCw } from 'lucide-react';
+import { useAuth } from '@/components/auth/auth-provider';
 import { getDashboardStats } from '@/services/dashboard.service';
 import { getHealth } from '@/services/health.service';
 import type { DashboardStats } from '@/types/dashboard';
@@ -18,12 +19,15 @@ import { Alert } from '@/components/ui/alert';
 import { DashboardDetailReport } from './dashboard-detail-report';
 
 export function DashboardOverview() {
+  // Infrastructure health is platform information: shown only to holders of a platform capability (Super Admin).
+  const { hasPlatformCapability } = useAuth();
+  const showHealth = hasPlatformCapability('platform:clients:read');
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [statsLoading, setStatsLoading] = useState(true);
   const [statsError, setStatsError] = useState<string | null>(null);
 
   const [health, setHealth] = useState<HealthData | null>(null);
-  const [healthLoading, setHealthLoading] = useState(true);
+  const [healthLoading, setHealthLoading] = useState(showHealth);
   const [healthError, setHealthError] = useState<string | null>(null);
 
   const fetchStats = useCallback(async () => {
@@ -53,8 +57,8 @@ export function DashboardOverview() {
   }, []);
 
   const loadAll = useCallback(() => {
-    void Promise.allSettled([fetchStats(), fetchHealth()]);
-  }, [fetchStats, fetchHealth]);
+    void Promise.allSettled([fetchStats(), ...(showHealth ? [fetchHealth()] : [])]);
+  }, [fetchStats, fetchHealth, showHealth]);
 
   useEffect(() => {
     loadAll();
@@ -64,7 +68,7 @@ export function DashboardOverview() {
     <div className="space-y-6">
       <PageHeader
         title="Dashboard Overview"
-        description="Monitor eye-care article publications, tracked media storage, template configurations, and infrastructure health."
+        description="Monitor article publications, tracked media storage, template configurations and newsletter activity for this workspace."
         action={
           <Button variant="outline" size="sm" onClick={loadAll} isLoading={statsLoading || healthLoading}>
             <RefreshCw size={14} aria-hidden="true" />
@@ -115,12 +119,14 @@ export function DashboardOverview() {
       <DashboardQuickActions />
 
       {/* System Infrastructure Health Card */}
-      <SystemHealthCard
-        health={health}
-        loading={healthLoading}
-        error={healthError}
-        onRetry={fetchHealth}
-      />
+      {showHealth && (
+        <SystemHealthCard
+          health={health}
+          loading={healthLoading}
+          error={healthError}
+          onRetry={fetchHealth}
+        />
+      )}
 
       {/* Recent Articles & Recent Media Grids */}
       <div className="grid gap-6 md:grid-cols-2">

@@ -1,12 +1,9 @@
 import type { NextFunction, Request, Response } from 'express';
-import { ApiError } from '../../utils/api-error.js';
+import { tenantActor } from '../admin/tenant/tenant-actor.js';
 import { sendSuccess } from '../../utils/api-response.js';
 import { createCustomTemplateService, type CustomTemplateService } from './custom-template.service.js';
 
-function actor(request: Request) {
-  if (!request.authenticatedAdmin) throw new ApiError(401, 'Authentication is required');
-  return { id: request.authenticatedAdmin.id, role: request.authenticatedAdmin.role };
-}
+const actor = tenantActor;
 
 export function createCustomTemplateController(service: CustomTemplateService = createCustomTemplateService()) {
   return {

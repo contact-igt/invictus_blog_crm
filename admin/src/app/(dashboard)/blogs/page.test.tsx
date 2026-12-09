@@ -12,7 +12,10 @@ vi.mock('next/navigation', () => ({
   usePathname: () => '/blogs',
   useSearchParams: () => new URLSearchParams(query)
 }));
-vi.mock('@/components/auth/auth-provider', () => ({ useAuth: () => authMock }));
+vi.mock('@/components/auth/auth-provider', async () => {
+  const { withCaps } = await import('@/test/auth-caps');
+  return { useAuth: () => withCaps(authMock) };
+});
 
 const blog = { id: '7', title: 'Eye Care', slug: 'eye-care', excerpt: 'Excerpt', status: 'draft', previous_status: null, featured_media: { id: '5', original_url: 'https://media.example.com/hero.webp' }, author: { id: '1', name: 'Admin' }, published_at: null, updated_at: '2026-07-22T00:00:00Z', created_at: '2026-07-22T00:00:00Z', has_unpublished_changes: false };
 const trashedBlog = { ...blog, status: 'trashed', previous_status: 'published', trashed_at: '2026-07-22T00:00:00Z' };

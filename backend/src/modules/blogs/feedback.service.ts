@@ -47,6 +47,7 @@ export async function generateVisitorKey(): Promise<string> {
 }
 
 export async function submitFeedback(
+  clientId: string,
   slug: string,
   response: string,
   visitorKeyHash: string,
@@ -60,7 +61,7 @@ export async function submitFeedback(
   return sequelize.transaction({ transaction }, async (t) => {
     // Get published blog
     const blog = await Blog.findOne({
-      where: { slug: slug.trim().toLowerCase(), status: 'published' },
+      where: { clientId, slug: slug.trim().toLowerCase(), status: 'published' },
       include: [{ model: BlogVersion, as: 'currentPublishedVersion', required: false }],
       transaction: t
     }) as any;
@@ -89,10 +90,12 @@ export async function submitFeedback(
     // Upsert feedback
     const [feedback] = await BlogFeedback.findOrCreate({
       where: {
+        clientId,
         blogVersionId: versionId,
         visitorKeyHash: visitorKeyHash
       },
       defaults: {
+        clientId,
         blogId,
         blogVersionId: versionId,
         response: response as any,
@@ -119,11 +122,12 @@ export async function submitFeedback(
 }
 
 export async function getFeedbackSummary(
+  clientId: string,
   blogId: string,
   versionId?: string,
   transaction?: Transaction
 ): Promise<FeedbackSummaryWithVersion[]> {
-  const where: any = { blog_id: blogId };
+  const where: any = { client_id: clientId, blog_id: blogId };
   if (versionId) {
     where.blog_version_id = versionId;
   }
@@ -144,7 +148,7 @@ export async function getFeedbackSummary(
   // Get version numbers
   const versionIds = feedback.map((f: any) => f.blogVersionId);
   const versions = await BlogVersion.findAll({
-    where: { id: versionIds },
+    where: { clientId, id: versionIds },
     attributes: ['id', 'versionNumber'],
     transaction
   });
@@ -174,11 +178,12 @@ export async function getFeedbackSummary(
 }
 
 export async function getFeedbackSummaryForPublishedVersion(
+  clientId: string,
   slug: string,
   transaction?: Transaction
 ): Promise<FeedbackSummary> {
   const blog = await Blog.findOne({
-    where: { slug: slug.trim().toLowerCase(), status: 'published' },
+    where: { clientId, slug: slug.trim().toLowerCase(), status: 'published' },
     attributes: ['id', 'currentPublishedVersionId'],
     transaction
   });
@@ -197,7 +202,7 @@ export async function getFeedbackSummaryForPublishedVersion(
     };
   }
 
-  const summary = await getFeedbackSummary(String(blog.get('id')), String(versionId), transaction);
+  const summary = await getFeedbackSummary(clientId, String(blog.get('id')), String(versionId), transaction);
   if (!summary || summary.length === 0) {
     return {
       yes_count: 0,

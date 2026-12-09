@@ -119,11 +119,11 @@ export function createR2Client(config: R2Configuration = assertR2Configuration()
   return new S3Client(clientConfig);
 }
 
-export function generateR2ObjectKey(mediaId: string = randomUUID(), variant: R2VariantName = 'original'): string {
+/** Server-generated, tenant-namespaced key: clients/{client_public_id}/media/{media_id}/{variant}.webp. Never built from browser input. */
+export function generateR2ObjectKey(clientPublicId: string, mediaId: string = randomUUID(), variant: R2VariantName = 'original'): string {
+  if (!/^[a-f0-9-]{36}$/i.test(clientPublicId)) throw new ApiError(400, 'Client public ID is invalid');
   if (!/^[a-f0-9-]{36}$/i.test(mediaId)) throw new ApiError(400, 'Media object ID is invalid');
-  const config = getR2Configuration();
-  const prefix = cleanPrefix(config.objectPrefix || 'pixel-eye-blog');
-  return `${prefix}/media/${mediaId}/${variant}.webp`;
+  return `clients/${clientPublicId.toLowerCase()}/media/${mediaId}/${variant}.webp`;
 }
 
 export function buildR2PublicUrl(objectKey: string): string {

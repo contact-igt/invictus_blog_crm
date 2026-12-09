@@ -10,6 +10,8 @@ import { Input, Textarea } from '@/components/ui/input';
 import { StatusBadge } from '@/components/ui/status-badge';
 import { ConfirmationDialog } from '@/components/ui/confirmation-dialog';
 import { useAuth } from '@/components/auth/auth-provider';
+import { canCreateBlog, canEditBlog, canPublishBlog } from '@/lib/permissions';
+import { publicBlogPath } from '@/lib/public-links';
 import { createBlog, getPublishChecklist, publishBlog, unpublishBlog, updateBlog, upgradeBlogCustomTemplate } from '@/services/blog.service';
 import { getCustomTemplate } from '@/services/custom-templates.service';
 import { ApiClientError } from '@/services/api-client';
@@ -40,9 +42,6 @@ function slugify(value: string) {
     .replace(/^-|-$/g, '');
 }
 
-function canPublish(role?: string) {
-  return role === 'super_admin' || role === 'editor';
-}
 
 function initialContent(value: unknown): TipTapDocument {
   // Backend may return content_json as a raw JSON string — parse it first
@@ -95,7 +94,9 @@ type FormState = {
 
 export function BlogForm({ blog, initialTemplateKey = 'template_1' }: { blog?: BlogDetail; initialTemplateKey?: BlogTemplateKey }) {
   const router = useRouter();
-  const { admin } = useAuth();
+  const { admin, hasCapability, workspaceContext } = useAuth();
+  // Viewers (and authors on other people's or published posts) get a read-only form; the backend enforces the same rules.
+  const readOnly = blog ? !canEditBlog(hasCapability, admin?.role, blog, admin?.id) : !canCreateBlog(hasCapability);
   const draft = blog?.draft_version;
   const initial = useMemo<FormState>(
     () => ({
@@ -341,6 +342,7 @@ export function BlogForm({ blog, initialTemplateKey = 'template_1' }: { blog?: B
     }
   }
   async function saveDraft(event?: FormEvent) {
+    if (readOnly) { event?.preventDefault(); return; }
     event?.preventDefault();
     if (!validateTemplateTwoSidebar() || !validateCustomTemplateSelection()) return null;
     setBusy(true);
@@ -442,7 +444,7 @@ export function BlogForm({ blog, initialTemplateKey = 'template_1' }: { blog?: B
 
   const wasPublished = current?.status === 'published' || blog?.status === 'published';
   const publishLabel = wasPublished ? 'Publish Updates' : 'Publish';
-  const showPublish = current && canPublish(admin?.role) && (current.status !== 'published' || dirty || current.has_unpublished_changes);
+  const showPublish = current && !readOnly && canPublishBlog(hasCapability) && (current.status !== 'published' || dirty || current.has_unpublished_changes);
 
   return (
     <form onSubmit={saveDraft} className="space-y-6">
@@ -471,10 +473,23 @@ export function BlogForm({ blog, initialTemplateKey = 'template_1' }: { blog?: B
             <span>Preview</span>
           </Button>
 
-          <Button type="submit" variant="secondary" size="sm" isLoading={busy} disabled={!customTemplateReady}>
-            <Save size={14} />
-            <span>Save Draft</span>
-          </Button>
+          {(() => {
+            // Published articles are addressed by the verified workspace's client public id: there is no default client.
+            const liveHref = current?.status === 'published' ? publicBlogPath(workspaceContext?.client.public_id, current.slug) : null;
+            return liveHref ? (
+              <a href={liveHref} target="_blank" rel="noopener noreferrer" className="focus-ring inline-flex h-9 items-center gap-2 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+                <Globe size={14} aria-hidden="true" />
+                <span>View live</span>
+              </a>
+            ) : null;
+          })()}
+
+          {!readOnly && (
+            <Button type="submit" variant="secondary" size="sm" isLoading={busy} disabled={!customTemplateReady}>
+              <Save size={14} />
+              <span>Save Draft</span>
+            </Button>
+          )}
 
           {showPublish && (
             <Button
@@ -490,7 +505,7 @@ export function BlogForm({ blog, initialTemplateKey = 'template_1' }: { blog?: B
             </Button>
           )}
 
-          {wasPublished && canPublish(admin?.role) && (
+          {wasPublished && !readOnly && canPublishBlog(hasCapability) && (
             <Button
               type="button"
               variant="ghost"
@@ -504,11 +519,14 @@ export function BlogForm({ blog, initialTemplateKey = 'template_1' }: { blog?: B
         </div>
       </div>
 
+      {readOnly && <Alert variant="info">This article is read-only for your role. You can preview it but not change it.</Alert>}
+
       {error && <Alert variant="error">{error}</Alert>}
 
       {notice && <Alert variant="success" onDismiss={() => setNotice('')}>{notice}</Alert>}
 
       {/* Main 2-Column Grid Layout */}
+      <fieldset disabled={readOnly} className="m-0 min-w-0 border-0 p-0">
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
         {/* Left Column: Title, Slug, Excerpt, Content */}
         <main className="space-y-6 min-w-0">
@@ -568,6 +586,7 @@ export function BlogForm({ blog, initialTemplateKey = 'template_1' }: { blog?: B
                   setHtml(nextHtml);
                 }}
                 error={fieldErrors.content}
+                readOnly={readOnly}
               />
             </SectionCard>
           ) : null}
@@ -662,7 +681,7 @@ export function BlogForm({ blog, initialTemplateKey = 'template_1' }: { blog?: B
               <div className="space-y-1 rounded-xl border border-slate-100 bg-slate-50 p-3">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Search preview</p>
                 <p className="truncate text-xs font-bold text-sky-700">{form.seoTitle || form.title || 'Untitled Blog'}</p>
-                <p className="font-mono text-[10px] font-semibold text-emerald-700">pixeleye.com/blog/{form.slug || 'your-slug'}</p>
+                <p className="font-mono text-[10px] font-semibold text-emerald-700">/blog/{form.slug || 'your-slug'}</p>
                 <p className="line-clamp-2 text-xs text-slate-500">{form.seoDescription || form.excerpt || 'No SEO description provided yet.'}</p>
               </div>
             </div>
@@ -721,6 +740,7 @@ export function BlogForm({ blog, initialTemplateKey = 'template_1' }: { blog?: B
           </div>
         </aside>
       </div>
+      </fieldset>
 
       <PreviewDialog
         open={preview}

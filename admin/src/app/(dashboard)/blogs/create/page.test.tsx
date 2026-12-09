@@ -1,5 +1,5 @@
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import CreateBlogPage from './page';
 
 vi.mock('@/components/blogs/blog-form', () => ({
@@ -9,6 +9,8 @@ vi.mock('@/components/blogs/blog-form', () => ({
 }));
 
 describe('Blog Create template query', () => {
+  afterEach(cleanup);
+
   it('preselects template_1', async () => {
     render(await CreateBlogPage({ searchParams: Promise.resolve({ template: 'template_1' }) }));
     expect(screen.getByTestId('blog-form')).toHaveAttribute('data-template', 'template_1');

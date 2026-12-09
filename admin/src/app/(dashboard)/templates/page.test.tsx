@@ -8,7 +8,10 @@ const mocks = vi.hoisted(() => ({
   listTemplates: vi.fn(),
   getTemplate: vi.fn()
 }));
-vi.mock('@/components/auth/auth-provider', () => ({ useAuth: () => ({ admin: { id: '1', name: 'Admin', role: mocks.role } }) }));
+vi.mock('@/components/auth/auth-provider', async () => {
+  const { withCaps } = await import('@/test/auth-caps');
+  return { useAuth: () => withCaps({ admin: { id: '1', name: 'Admin', role: mocks.role } }) };
+});
 vi.mock('@/services/template.service', () => ({ listTemplates: mocks.listTemplates, getTemplate: mocks.getTemplate }));
 vi.mock('@/services/custom-templates.service', () => ({
   listCustomTemplates: vi.fn().mockResolvedValue({ items: [], pagination: { page: 1, limit: 50, total_items: 0, total_pages: 0, has_next_page: false, has_previous_page: false } })

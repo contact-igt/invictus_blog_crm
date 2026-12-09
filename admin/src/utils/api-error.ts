@@ -24,6 +24,17 @@ export function getSafeApiErrorMessage(error: unknown): string {
   const data = err.response?.data ?? err.data;
   const code = data?.code;
 
+  if (code === 'NEWSLETTER_SENDER_NOT_CONFIGURED') {
+    const missing = (data as { missing?: unknown } | undefined)?.missing;
+    const keys = Array.isArray(missing) ? missing : [];
+    const actions: string[] = [];
+    if (keys.includes('website_url')) actions.push('A Client Admin must set the website URL in Settings.');
+    if (keys.includes('smtp')) actions.push('A platform administrator must configure the shared email service.');
+    return actions.length ? actions.join(' ') : 'Newsletter sending is not configured. Contact a platform administrator.';
+  }
+  if (code === 'WORKSPACE_MISMATCH') {
+    return 'The active workspace changed in another tab. Your view has been refreshed.';
+  }
   if (code === 'CAMPAIGN_WORKER_UNAVAILABLE') {
     return 'Newsletter Worker is unavailable. Wait for it to become active and try again.';
   }

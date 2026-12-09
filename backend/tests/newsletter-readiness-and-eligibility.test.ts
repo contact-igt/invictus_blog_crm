@@ -102,7 +102,7 @@ describe('shared subscriber eligibility', () => {
     expect(controllerSource).toContain(
       "import { eligibleSubscriberWhere, isEligibleSubscriber } from './newsletter-eligibility.js'"
     );
-    expect(controllerSource).toMatch(/where:\s*eligibleSubscriberWhere/);
+    expect(controllerSource).toMatch(/where:\s*\{\s*\.\.\.eligibleSubscriberWhere,\s*clientId\s*\}/);
     expect(controllerSource.match(/isEligibleSubscriber\(subscriber\)/g)?.length).toBeGreaterThanOrEqual(2);
     expect(workerSource).toContain(
       "import { ELIGIBLE_EMAIL_REGEXP } from '../modules/newsletters/newsletter-eligibility.js'"

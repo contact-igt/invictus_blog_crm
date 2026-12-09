@@ -6,6 +6,8 @@
 import config from '@/lib/config';
 
 export async function GET() {
+  if (process.env.NODE_ENV === 'production') return Response.json({ message: 'Not found' }, { status: 404 });
+
   const debugInfo = {
     environment: {
       NODE_ENV: process.env.NODE_ENV,

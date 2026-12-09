@@ -11,11 +11,11 @@ import { generateResubscriptionEmail, generateVerificationEmail } from './email-
 import { writeNewsletterAuditSafely } from './newsletter-audit.service.js';
 import { newsletterError, newsletterErrorCodes } from './newsletter-errors.js';
 import { logger } from '../../config/logger.js';
+import { getNewsletterTenantConfig, senderMailOptions, tenantLink, type NewsletterTenantConfig } from './newsletter-tenant.service.js';
 import { createUnsubscribeToken, verifyUnsubscribeToken } from './unsubscribe-token.service.js';
 
 const NEWSLETTER_VERIFICATION_TTL_HOURS = parseInt(process.env.NEWSLETTER_VERIFICATION_TOKEN_TTL_HOURS || '24', 10);
 const NEWSLETTER_RESEND_COOLDOWN_MINUTES = parseInt(process.env.NEWSLETTER_VERIFICATION_RESEND_COOLDOWN_MINUTES || '5', 10);
-const PUBLIC_WEBSITE_URL = process.env.PUBLIC_WEBSITE_URL || 'https://pixeleye.in';
 
 function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
@@ -34,21 +34,21 @@ function hashToken(token: string): string {
     .digest('hex');
 }
 
-async function sendVerificationEmail(subscriber: any, verificationToken: string): Promise<void> {
+async function sendVerificationEmail(config: NewsletterTenantConfig, subscriber: any, verificationToken: string): Promise<void> {
   if (!isMailConfigured()) {
     logger.warn('SMTP not configured, cannot send verification email');
     throw new ApiError(503, 'Email service is temporarily unavailable');
   }
 
   const email = subscriber.get('email');
-  const verificationUrl = `${PUBLIC_WEBSITE_URL}/newsletter/verify?token=${encodeURIComponent(verificationToken)}`;
-  const emailTemplate = generateVerificationEmail(verificationUrl, email);
+  const verificationUrl = tenantLink(config, '/newsletter/verify', verificationToken);
+  const emailTemplate = generateVerificationEmail(verificationUrl, email, config.brand);
 
   const transporter = createMailTransporter();
 
   try {
     const result = await transporter.sendMail({
-      from: process.env.MAIL_FROM_EMAIL,
+      ...senderMailOptions(config),
       to: email,
       subject: emailTemplate.subject,
       html: emailTemplate.htmlBody,
@@ -65,12 +65,12 @@ async function sendVerificationEmail(subscriber: any, verificationToken: string)
   }
 }
 
-async function sendResubscriptionEmail(subscriber: any, token: string): Promise<void> {
+async function sendResubscriptionEmail(config: NewsletterTenantConfig, subscriber: any, token: string): Promise<void> {
   if (!isMailConfigured()) throw new ApiError(503, 'Email service is temporarily unavailable');
   const email = subscriber.get('email');
-  const url = `${PUBLIC_WEBSITE_URL}/newsletter/resubscribe?token=${encodeURIComponent(token)}`;
-  const template = generateResubscriptionEmail(url, email);
-  await createMailTransporter().sendMail({ from: process.env.MAIL_FROM_EMAIL, to: email, subject: template.subject, html: template.htmlBody, text: template.textBody });
+  const url = tenantLink(config, '/newsletter/resubscribe', token);
+  const template = generateResubscriptionEmail(url, email, config.brand);
+  await createMailTransporter().sendMail({ ...senderMailOptions(config), to: email, subject: template.subject, html: template.htmlBody, text: template.textBody });
 }
 
 export interface SubscribeRequest {
@@ -87,6 +87,7 @@ export interface SubscribeResponse {
 }
 
 export async function subscribeEmailWithEmailDelivery(
+  clientId: string,
   request: SubscribeRequest,
   transaction?: Transaction
 ): Promise<SubscribeResponse> {
@@ -104,11 +105,13 @@ export async function subscribeEmailWithEmailDelivery(
   }
 
   const normalizedEmail = normalizeEmail(email);
+  // Fail closed before touching any subscriber data when this client has no verified sender identity.
+  const config = await getNewsletterTenantConfig(clientId);
 
   return sequelize.transaction({ transaction }, async (t) => {
     // Find or create subscriber
     let subscriber = await NewsletterSubscriber.findOne({
-      where: { normalizedEmail },
+      where: { clientId, normalizedEmail },
       transaction: t
     });
 
@@ -148,7 +151,7 @@ export async function subscribeEmailWithEmailDelivery(
         }, { transaction: t });
 
         // Send verification email
-        await sendVerificationEmail(subscriber, verificationToken);
+        await sendVerificationEmail(config, subscriber, verificationToken);
 
         return {
           success: true,
@@ -172,7 +175,7 @@ export async function subscribeEmailWithEmailDelivery(
           resubscriptionRequestedAt: new Date()
         }, { transaction: t });
 
-        await sendResubscriptionEmail(subscriber, verificationToken);
+        await sendResubscriptionEmail(config, subscriber, verificationToken);
 
         return {
           success: true,
@@ -187,6 +190,7 @@ export async function subscribeEmailWithEmailDelivery(
     const expiresAt = new Date(Date.now() + NEWSLETTER_VERIFICATION_TTL_HOURS * 60 * 60 * 1000);
 
     subscriber = await NewsletterSubscriber.create({
+      clientId,
       email,
       normalizedEmail,
       status: 'pending',
@@ -203,11 +207,11 @@ export async function subscribeEmailWithEmailDelivery(
     // The unsubscribe token is a deterministic function of the subscriber's own ID, so it
     // can only be derived once the row (and its auto-increment ID) exists.
     await subscriber.update({
-      unsubscribeTokenHash: hashToken(createUnsubscribeToken(subscriber.id))
+      unsubscribeTokenHash: hashToken(createUnsubscribeToken(clientId, subscriber.id))
     }, { transaction: t });
 
     // Send verification email
-    await sendVerificationEmail(subscriber, verificationToken);
+    await sendVerificationEmail(config, subscriber, verificationToken);
 
     return {
       success: true,
@@ -217,6 +221,7 @@ export async function subscribeEmailWithEmailDelivery(
 }
 
 export async function verifyEmailAddress(
+  clientId: string,
   token: string,
   transaction?: Transaction
 ): Promise<{ success: boolean; message: string; email?: string }> {
@@ -229,6 +234,7 @@ export async function verifyEmailAddress(
 
     const subscriber = await NewsletterSubscriber.findOne({
       where: {
+        clientId,
         status: 'pending',
         verificationTokenHash: tokenHash,
         verificationExpiresAt: { [Op.gt]: new Date() }
@@ -257,14 +263,16 @@ export async function verifyEmailAddress(
 }
 
 export async function requestSubscriberResubscription(
+  clientId: string,
   subscriberId: string,
   adminUserId?: string | null,
   transaction?: Transaction
 ): Promise<{ subscriber: NewsletterSubscriber; emailSent: boolean }> {
   let subscriber!: NewsletterSubscriber;
   let token = '';
+  const config = await getNewsletterTenantConfig(clientId);
   await sequelize.transaction({ transaction }, async (t) => {
-    const foundSubscriber = await NewsletterSubscriber.findByPk(subscriberId, { transaction: t, lock: t.LOCK.UPDATE });
+    const foundSubscriber = await NewsletterSubscriber.findOne({ where: { id: subscriberId, clientId }, transaction: t, lock: t.LOCK.UPDATE });
     if (!foundSubscriber) throw newsletterError(404, 'Subscriber not found', newsletterErrorCodes.SUBSCRIBER_NOT_FOUND);
     subscriber = foundSubscriber;
     if (subscriber.get('status') !== 'unsubscribed' || subscriber.get('deletedAt')) {
@@ -280,17 +288,17 @@ export async function requestSubscriberResubscription(
       resubscriptionExpiresAt: new Date(Date.now() + NEWSLETTER_VERIFICATION_TTL_HOURS * 3_600_000),
       resubscriptionRequestedAt: new Date()
     }, { transaction: t });
-    await writeNewsletterAuditSafely({ action: 'NEWSLETTER_RESUBSCRIPTION_REQUESTED', adminUserId: adminUserId ?? null, metadata: { subscriber_id: subscriberId } }, t);
+    await writeNewsletterAuditSafely({ action: 'NEWSLETTER_RESUBSCRIPTION_REQUESTED', adminUserId: adminUserId ?? null, clientId, metadata: { subscriber_id: subscriberId } }, t);
   });
-  await sendResubscriptionEmail(subscriber, token);
+  await sendResubscriptionEmail(config, subscriber, token);
   return { subscriber, emailSent: true };
 }
 
-export async function confirmSubscriberResubscription(token: string, transaction?: Transaction): Promise<{ success: boolean; message: string; email: string }> {
+export async function confirmSubscriberResubscription(clientId: string, token: string, transaction?: Transaction): Promise<{ success: boolean; message: string; email: string }> {
   if (!token) throw new ApiError(422, 'Resubscription token is required');
   return sequelize.transaction({ transaction }, async (t) => {
     const subscriber = await NewsletterSubscriber.findOne({
-      where: { status: 'unsubscribed', deletedAt: null, resubscriptionTokenHash: hashToken(token), resubscriptionExpiresAt: { [Op.gt]: new Date() } },
+      where: { clientId, status: 'unsubscribed', deletedAt: null, resubscriptionTokenHash: hashToken(token), resubscriptionExpiresAt: { [Op.gt]: new Date() } },
       transaction: t,
       lock: t.LOCK.UPDATE
     });
@@ -301,12 +309,13 @@ export async function confirmSubscriberResubscription(token: string, transaction
       resubscriptionTokenHash: null, resubscriptionExpiresAt: null,
       consentAt: now, consentVersion: 'resubscription-v1'
     }, { transaction: t });
-    await writeNewsletterAuditSafely({ action: 'NEWSLETTER_RESUBSCRIPTION_CONFIRMED', adminUserId: null, metadata: { subscriber_id: String(subscriber.id) } }, t);
+    await writeNewsletterAuditSafely({ action: 'NEWSLETTER_RESUBSCRIPTION_CONFIRMED', adminUserId: null, clientId, metadata: { subscriber_id: String(subscriber.id) } }, t);
     return { success: true, message: 'Your new newsletter subscription is confirmed.', email: subscriber.get('email') };
   });
 }
 
 export async function unsubscribeEmailAddress(
+  clientId: string,
   token: string,
   transaction?: Transaction
 ): Promise<{ success: boolean; message: string }> {
@@ -314,11 +323,14 @@ export async function unsubscribeEmailAddress(
     throw new ApiError(422, 'Unsubscribe token is required');
   }
 
-  const { subscriberId } = verifyUnsubscribeToken(token);
+  const verified = verifyUnsubscribeToken(token);
+  // The signed tenant must be the client resolved for this request; a token never crosses clients.
+  if (verified.clientId !== String(clientId)) throw new ApiError(404, 'Unsubscribe link is invalid');
+  const { subscriberId } = verified;
 
   return sequelize.transaction({ transaction }, async (t) => {
     const subscriber = await NewsletterSubscriber.findOne({
-      where: { id: subscriberId, deletedAt: null },
+      where: { id: subscriberId, clientId, deletedAt: null },
       transaction: t,
       lock: t.LOCK.UPDATE
     });
@@ -334,6 +346,7 @@ export async function unsubscribeEmailAddress(
 
     const cancellableDeliveries = await NewsletterDelivery.findAll({
       where: {
+        clientId,
         subscriberId,
         status: { [Op.in]: ['pending', 'retry_pending'] }
       },
@@ -350,6 +363,7 @@ export async function unsubscribeEmailAddress(
         },
         {
           where: {
+            clientId,
             subscriberId,
             status: { [Op.in]: ['pending', 'retry_pending'] }
           },

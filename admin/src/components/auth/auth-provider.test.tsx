@@ -73,12 +73,12 @@ describe('admin auth provider and guards', () => {
   it('redirects authenticated admins away from /login', async () => {
     pathname = '/login';
     vi.stubGlobal('fetch', vi.fn()
-      .mockResolvedValueOnce(jsonResponse({ success: true, data: { access_token: 'startup-access', token_type: 'Bearer', admin: { id: '1', name: 'Admin', email: 'admin@example.com', role: 'super_admin' } } }))
-      .mockResolvedValueOnce(jsonResponse({ success: true, data: { admin: { id: '1', name: 'Admin', email: 'admin@example.com', role: 'super_admin' } } })));
+      .mockResolvedValueOnce(jsonResponse({ success: true, data: { access_token: 'startup-access', token_type: 'Bearer', admin: { id: '1', name: 'Admin', email: 'admin@example.com', role: 'super_admin' }, workspace: { mode: 'platform', active_workspace: null } } }))
+      .mockResolvedValueOnce(jsonResponse({ success: true, data: { admin: { id: '1', name: 'Admin', email: 'admin@example.com', role: 'super_admin' }, workspace: { mode: 'platform', active_workspace: null } } })));
 
     render(<AuthProvider><LoginRouteGuard><div>Login form</div></LoginRouteGuard></AuthProvider>);
 
-    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/dashboard'));
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/platform'));
   });
 });
 

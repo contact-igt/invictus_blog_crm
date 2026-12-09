@@ -13,7 +13,8 @@ import { createPublicNewsletterRouter } from '../modules/newsletters/public-news
 import { createAdminNewsletterRouter } from '../modules/newsletters/admin-newsletter.routes.js';
 import { createPlatformRouter } from '../modules/platform/platform.routes.js';
 import { createWorkspaceRouter } from '../modules/admin/tenant/workspace.routes.js';
-import { env } from '../config/environment.js';
+import { createPublicSettingsRouter, createSettingsRouter } from '../modules/settings/settings.routes.js';
+import { resolvePublicClient } from '../middlewares/public-client.js';
 
 export function createApiRouter(databaseCheck: DatabaseCheck): Router {
   const router = Router();
@@ -23,18 +24,25 @@ export function createApiRouter(databaseCheck: DatabaseCheck): Router {
   // Phase 2: only these explicitly verified routes are enabled. Everything below stays fail-closed.
   router.use('/platform', createPlatformRouter());
   router.use('/workspace', createWorkspaceRouter());
-  // Phase 1 has tenant columns but not tenant authentication or query scoping.
-  // Never expose legacy single-tenant data routes until Phase 2 enables them.
-  if (!env.ENABLE_TENANT_LEGACY_ROUTES) return router;
+  // Phase 3: tenant-scoped blogs, templates, media, dashboard and public content (explicitly enabled; trusted tenant context).
   router.use('/dashboard', createDashboardRouter());
   router.use('/media', createMediaRouter());
   router.use('/blogs', createBlogRouter());
   router.use('/templates', createTemplateRouter());
-  router.use('/public/blogs', createPublicBlogRouter());
-  router.use('/public/templates', createPublicTemplateRouter());
-  router.use('/public/newsletter', createPublicNewsletterRouter());
-  router.use('/admin/newsletter', createAdminNewsletterRouter());
   router.use('/custom-templates', createCustomTemplateRouter());
+  // Public content: canonical path-based client, plus aliases that require X-Client-Public-Id or ?client_public_id.
+  router.use('/public/clients/:clientPublicId/blogs', resolvePublicClient, createPublicBlogRouter());
+  router.use('/public/clients/:clientPublicId/templates', resolvePublicClient, createPublicTemplateRouter());
+  router.use('/public/blogs', resolvePublicClient, createPublicBlogRouter());
+  router.use('/public/templates', resolvePublicClient, createPublicTemplateRouter());
+  // Phase 4: tenant-scoped newsletter (explicit mounts only; the broad legacy switch stays off and mounts nothing).
+  router.use('/public/clients/:clientPublicId/newsletter', resolvePublicClient, createPublicNewsletterRouter());
+  router.use('/public/newsletter', resolvePublicClient, createPublicNewsletterRouter());
+  router.use('/admin/newsletter', createAdminNewsletterRouter());
+  // Phase 5: client settings and branding.
+  router.use('/settings', createSettingsRouter());
+  router.use('/public/clients/:clientPublicId/settings', resolvePublicClient, createPublicSettingsRouter());
+  router.use('/public/settings', resolvePublicClient, createPublicSettingsRouter());
   return router;
 }
 

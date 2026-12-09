@@ -34,7 +34,7 @@ describe('LoginPage', () => {
 
   it('logs in successfully', async () => {
     const user = userEvent.setup();
-    authMocks.login.mockResolvedValue(undefined);
+    authMocks.login.mockResolvedValue('/dashboard');
     render(<LoginPage />);
 
     await user.type(screen.getByLabelText(/Email/), 'admin@example.com');

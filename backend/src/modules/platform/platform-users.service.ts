@@ -83,18 +83,20 @@ export function createPlatformUsersService() {
       const clients = await Promise.all(input.memberships.map(async (m) => ({ client: await findClientByPublicId(m.client_public_id), role: m.role })));
       // The password is shown exactly once. It is random, never stored in plaintext and never logged. The account is flagged
       // (password_changed_at = NULL) so it can do nothing except change its password until the owner has done so.
-      const temporaryPassword = generateTemporaryPassword();
-      const passwordHash = await hashPassword(temporaryPassword);
+      // A password chosen by the Super Admin makes the account usable immediately and is never echoed back.
+      const manual = input.password !== undefined;
+      const temporaryPassword = manual ? undefined : generateTemporaryPassword();
+      const passwordHash = await hashPassword(input.password ?? temporaryPassword!);
       try {
         return await sequelize.transaction(async (transaction) => {
           // Global role is a placeholder: authorization uses memberships only.
-          const user = await AdminUser.create({ name: input.name, email: input.email, passwordHash, role: 'viewer', status: 'active', lockedUntil: null, lastLoginAt: null, passwordChangedAt: null }, { transaction });
+          const user = await AdminUser.create({ name: input.name, email: input.email, passwordHash, role: 'viewer', status: 'active', lockedUntil: null, lastLoginAt: null, passwordChangedAt: manual ? new Date() : null }, { transaction });
           await writeAuthAuditLog({ ...auditBase(adminId, context), action: 'ADMIN_USER_CREATED', clientId: null, entityType: 'admin_user', entityId: String(user.id), metadata: { target_admin_user_id: String(user.id), initial_membership_count: clients.length } }, transaction);
           for (const { client, role } of clients) {
             await AdminUserClient.create({ adminUserId: String(user.id), clientId: String(client.id), role, status: 'active' }, { transaction });
             await writeAuthAuditLog({ ...auditBase(adminId, context), action: 'MEMBERSHIP_ASSIGNED', clientId: String(client.id), entityType: 'admin_user', entityId: String(user.id), metadata: { target_admin_user_id: String(user.id), role } }, transaction);
           }
-          return { user: serializeUser(user), memberships: await listMemberships(String(user.id), transaction), temporary_password: temporaryPassword, temporary_password_notice: 'Shown once. The user must change it at first login.' };
+          return { user: serializeUser(user), memberships: await listMemberships(String(user.id), transaction), ...(temporaryPassword ? { temporary_password: temporaryPassword, temporary_password_notice: 'Shown once. The user must change it at first login.' } : {}) };
         });
       } catch (error) {
         if (error instanceof UniqueConstraintError) throw new ApiError(409, 'An identity with this email already exists', [{ field: 'email', message: 'Email is already registered' }]);
@@ -160,6 +162,29 @@ export function createPlatformUsersService() {
         const revoked = target === 'inactive' ? await revokeAllSessionsForUser(String(user.id), transaction) : 0;
         await writeAuthAuditLog({ ...auditBase(adminId, context), action: 'ADMIN_USER_STATUS_CHANGED', clientId: null, entityType: 'admin_user', entityId: String(user.id), metadata: { target_admin_user_id: String(user.id), from: previous, to: target, revoked_sessions: revoked } }, transaction);
         return { user: serializeUser(user) };
+      });
+    },
+
+    /**
+     * Super Admin-controlled recovery for a client user. Only tenant-managed accounts that hold at least one membership can be
+     * recovered (never a Super Admin, never the caller). The new password is random, shown once and only its hash is stored;
+     * the account must change it before any normal access, and every existing session is revoked. No email is sent.
+     */
+    async recoverPassword(adminId: string, id: string, context: AuthRequestContext = {}) {
+      const temporaryPassword = generateTemporaryPassword();
+      const passwordHash = await hashPassword(temporaryPassword);
+      return sequelize.transaction(async (transaction) => {
+        const user = await AdminUser.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
+        if (!user) throw new ApiError(404, 'Admin user not found');
+        assertTenantManagedUser(user);
+        if (String(user.id) === adminId) throw new ApiError(409, 'Use the normal password change for your own account');
+        if (user.status === 'blocked') throw new ApiError(409, 'Blocked accounts cannot be recovered', undefined, undefined, { code: 'ACCOUNT_BLOCKED' });
+        const memberships = await AdminUserClient.count({ where: { adminUserId: String(user.id) }, transaction });
+        if (memberships === 0) throw new ApiError(409, 'Only client users with a client membership can be recovered', undefined, undefined, { code: 'NOT_A_CLIENT_USER' });
+        await user.update({ passwordHash, passwordChangedAt: null, failedLoginAttempts: 0, lockedUntil: null }, { transaction });
+        const revoked = await revokeAllSessionsForUser(String(user.id), transaction);
+        await writeAuthAuditLog({ ...auditBase(adminId, context), action: 'ADMIN_USER_PASSWORD_RECOVERED', clientId: null, entityType: 'admin_user', entityId: String(user.id), metadata: { target_admin_user_id: String(user.id), revoked_sessions: revoked, password_change_required: true } }, transaction);
+        return { user: serializeUser(user), temporary_password: temporaryPassword, temporary_password_notice: 'Shown once. The user must change it at first sign-in; all existing sessions were revoked.' };
       });
     },
 
