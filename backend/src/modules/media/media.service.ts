@@ -10,6 +10,7 @@ import {
   buildR2PublicUrl,
   deleteR2Objects,
   generateR2ObjectKey,
+  isObjectKeyOwnedByClient,
   getR2Configuration,
   uploadR2Object,
   verifyR2ObjectsExist,
@@ -18,6 +19,7 @@ import {
 } from '../../services/integrations/cloudflare.service.js';
 import { AdminUser } from '../auth/index.js';
 import { writeAuthAuditLog } from '../admin/auth/auth-audit.service.js';
+import { Client } from '../../database/tables/clients.table.js';
 import { MediaAsset, type MediaPurpose, type MediaVariantRecord } from './media.model.js';
 import { processMediaImage, type ProcessedImageVariant } from './media-image.service.js';
 import {
@@ -33,7 +35,7 @@ import {
 interface UploadMediaAssetInput {
   file: Express.Multer.File | undefined;
   body: MediaUploadBody & { uploaded_by?: string };
-  client: { id: string; publicId: string };
+  client: { id: string; publicId: string; slug: string };
 }
 
 export type MediaActor = TenantActor;
@@ -60,6 +62,14 @@ interface MediaServiceDependencies {
   auditWriter?: typeof writeAuthAuditLog;
   referenceChecker?: (id: string) => Promise<boolean>;
   transactionRunner?: <T>(work: (transaction?: Transaction) => Promise<T>) => Promise<T>;
+  /** Resolves internal client ids to their immutable public UUIDs (used to verify storage ownership in the purge job). */
+  clientPublicIdLookup?: (clientIds: string[]) => Promise<Map<string, string>>;
+}
+
+async function lookupClientPublicIds(clientIds: string[]): Promise<Map<string, string>> {
+  if (clientIds.length === 0) return new Map();
+  const rows = await Client.findAll({ where: { id: { [Op.in]: clientIds } }, attributes: ['id', 'publicId'], raw: true });
+  return new Map(rows.map((row) => [String(row.id), String(row.publicId)]));
 }
 
 const storageProvider = 'cloudflare_r2';
@@ -311,6 +321,7 @@ export function createMediaService(dependencies: MediaServiceDependencies = {}) 
   const verifyObjects = dependencies.verifyObjects ?? verifyR2ObjectsExist;
   const imageProcessor = dependencies.imageProcessor ?? processMediaImage;
   const auditWriter = dependencies.auditWriter ?? writeAuthAuditLog;
+  const clientPublicIdLookup = dependencies.clientPublicIdLookup ?? lookupClientPublicIds;
   const referenceChecker = dependencies.referenceChecker ?? (dependencies.repository ? async () => false : isMediaReferencedByCurrentBlogVersion);
   const transactionRunner = dependencies.transactionRunner ?? (
     dependencies.repository
@@ -396,7 +407,7 @@ export function createMediaService(dependencies: MediaServiceDependencies = {}) 
         const uploadedVariants = new Map<R2VariantName, { upload: R2ObjectUploadResult; variant: ProcessedImageVariant }>();
 
         const uploadResults = await Promise.allSettled(processed.variants.map(async (variant) => {
-          const key = generateR2ObjectKey(input.client.publicId, mediaObjectId, variant.name);
+          const key = generateR2ObjectKey({ slug: input.client.slug, publicId: input.client.publicId }, mediaObjectId, variant.name);
           const upload = await uploadObject({
             key,
             body: variant.buffer,
@@ -575,6 +586,11 @@ export function createMediaService(dependencies: MediaServiceDependencies = {}) 
       if (await referenceChecker(id)) throw new ApiError(409, 'Media asset is in use by an active or published Blog and cannot be permanently deleted');
 
       const keys = collectR2Keys(asset);
+      // Defence in depth: a record must never lead to deleting objects stored under another client's folder.
+      if (keys.some((key) => !isObjectKeyOwnedByClient(key, actor.clientPublicId))) {
+        logger.error({ media_asset_id: id }, 'Refusing media deletion: stored object key belongs to another client');
+        throw new ApiError(409, 'Media asset storage location does not match this workspace');
+      }
       await asset.update({ status: 'deleting', deleteFailureReason: null });
       try {
         if (keys.length > 0) await deleteObjects(keys);
@@ -605,11 +621,25 @@ export function createMediaService(dependencies: MediaServiceDependencies = {}) 
         paranoid: false
       });
 
+      // The purge runs across every client, so each asset's keys are verified against the owning client's immutable public
+      // UUID before anything is deleted. A mismatch (or an unknown owner) is never deleted and is flagged for review.
+      const ownerIds = [...new Set(assets.map((asset) => String(toPlainAsset(asset).clientId ?? toPlainAsset(asset).client_id)))];
+      const ownerPublicIds = await clientPublicIdLookup(ownerIds);
+
       let purged = 0;
       let failed = 0;
       for (const asset of assets) {
-        const id = String(toPlainAsset(asset).id);
+        const plainAsset = toPlainAsset(asset);
+        const id = String(plainAsset.id);
         const keys = collectR2Keys(asset);
+        const ownerPublicId = ownerPublicIds.get(String(plainAsset.clientId ?? plainAsset.client_id));
+        if (!ownerPublicId || keys.some((key) => !isObjectKeyOwnedByClient(key, ownerPublicId))) {
+          failed += 1;
+          await asset.update({ status: 'delete_failed', deletedAt: null, deleteFailureReason: 'Storage ownership check failed' });
+          await auditWriter({ action: 'MEDIA_PERMANENT_DELETE_FAILED', adminUserId: null, metadata: { media_asset_id: id, automatic: true, reason: 'ownership_check_failed' } }).catch(() => undefined);
+          logger.error({ media_asset_id: id }, 'Media trash auto purge refused: object keys do not belong to the owning client');
+          continue;
+        }
         await asset.update({ status: 'deleting', deleteFailureReason: null });
         try {
           if (keys.length > 0) await deleteObjects(keys);

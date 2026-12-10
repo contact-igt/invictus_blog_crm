@@ -1,4 +1,4 @@
-import { apiRequest, type ApiRequestOptions } from './api-client';
+import { apiRequest, restoreAccessToken, type ApiRequestOptions } from './api-client';
 import { clearAccessToken, setAccessToken } from './auth-token';
 import type { ApiResponse, AuthMeResponse, AuthTokenResponse, WorkspaceContext, WorkspaceState, WorkspaceSummary } from '@/types/auth';
 
@@ -24,14 +24,9 @@ export async function loginAdmin(email: string, password: string): Promise<AuthT
   return response.data;
 }
 
-export async function refreshAdminSession(): Promise<AuthTokenResponse> {
-  const response = await apiRequest<ApiResponse<AuthTokenResponse>>('/auth/refresh', jsonOptions('POST', undefined, {
-    auth: false,
-    skipRefresh: true,
-    retryOnUnauthorized: false
-  }));
-  setAccessToken(response.data.access_token);
-  return response.data;
+/** Restores the in-memory access token from the refresh cookie. Uses the shared single-flight refresh (never a second rotation). */
+export async function refreshAdminSession(): Promise<void> {
+  await restoreAccessToken();
 }
 
 export async function getCurrentAdmin(): Promise<AuthMeResponse> {

@@ -5,6 +5,7 @@ import { getActiveWorkspaceId, getWorkspaceEpoch, getWorkspaceSignal } from './w
 
 const API_URL = config.api.base;
 const TIMEOUT_MS = 8_000;
+const REFRESH_TIMEOUT_MS = 20_000;
 
 type AuthFailureHandler = () => void;
 type WorkspaceMismatchHandler = (activeWorkspaceId: string | null) => void;
@@ -206,23 +207,45 @@ async function refreshAccessToken(): Promise<string> {
   if (!refreshPromise) {
     broadcastAuth({ type: 'refresh-started' });
     refreshPromise = (async () => {
-      const response = await performRequest('/auth/refresh', {
-        method: 'POST',
-        auth: false,
-        skipRefresh: true,
-        retryOnUnauthorized: false,
-      });
-      const payload = (await parsePayload(response)) as ApiResponse<AuthTokenResponse> | null;
-      if (!response.ok || !payload?.data?.access_token) {
-        throw new ApiClientError(payload?.message ?? 'Authentication refresh failed', response.status);
+      try {
+        const response = await performRequest('/auth/refresh', {
+          method: 'POST',
+          auth: false,
+          skipRefresh: true,
+          retryOnUnauthorized: false,
+          // A refresh that is aborted client-side may still rotate the token on the server, so give it more room than a normal call.
+          timeoutMs: REFRESH_TIMEOUT_MS,
+        });
+        const payload = (await parsePayload(response)) as ApiResponse<AuthTokenResponse> | null;
+        if (!response.ok || !payload?.data?.access_token) {
+          throw new ApiClientError(payload?.message ?? 'Authentication refresh failed', response.status);
+        }
+        setAccessToken(payload.data.access_token);
+        // Other tabs waiting on this refresh (see 'refresh-started') are released with the result instead of timing out.
+        broadcastAuth({ type: 'refresh-succeeded', access_token: payload.data.access_token });
+        return payload.data.access_token;
+      } catch (error) {
+        broadcastAuth({ type: 'refresh-failed' });
+        throw error;
       }
-      setAccessToken(payload.data.access_token);
-      return payload.data.access_token;
     })().finally(() => {
       refreshPromise = null;
     });
   }
   return refreshPromise;
+}
+
+/**
+ * Restores an access token from the HttpOnly refresh cookie (page load / reopened browser). Shares the single in-flight
+ * refresh with every other caller in this tab and with other tabs. Network, timeout and server failures reject with an
+ * ApiClientError that has no auth status, so callers can tell them apart from a genuinely rejected session (401/403).
+ */
+export async function restoreAccessToken(): Promise<string> {
+  try {
+    return await refreshAccessToken();
+  } catch (error) {
+    return normalizeFetchError(error);
+  }
 }
 
 function shouldTryRefresh(path: string, init: ApiRequestOptions, retried: boolean): boolean {

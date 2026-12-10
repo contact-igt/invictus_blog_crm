@@ -34,7 +34,8 @@ const base = {
   refreshCurrentAdmin: vi.fn(),
   completePasswordChange: vi.fn(),
   selectWorkspace: vi.fn(),
-  leaveWorkspace: vi.fn()
+  leaveWorkspace: vi.fn(),
+  retrySession: vi.fn()
 };
 
 const context = { client: { public_id: 'c1', name: 'Client One', slug: 'one', status: 'active' }, tenant_role: 'editor', platform_role: null, membership_status: 'active', session_id: '1', capabilities: ['template:create'] };

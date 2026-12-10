@@ -33,6 +33,8 @@ interface AuthContextValue {
   login(email: string, password: string): Promise<string>;
   logout(): Promise<void>;
   refreshCurrentAdmin(): Promise<void>;
+  /** Re-checks the session after status 'unavailable' (never signs the user out). */
+  retrySession(): Promise<void>;
   completePasswordChange(currentPassword: string, newPassword: string): Promise<string>;
   selectWorkspace(clientPublicId: string): Promise<void>;
   leaveWorkspace(): Promise<void>;
@@ -40,16 +42,44 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-interface StartupResult { admin: BackendAdmin; workspace: WorkspaceState | undefined }
-let startupAuthPromise: Promise<StartupResult | null> | null = null;
+type StartupOutcome =
+  | { kind: 'restored'; admin: BackendAdmin; workspace: WorkspaceState | undefined }
+  | { kind: 'rejected' }
+  | { kind: 'unavailable' };
+let startupAuthPromise: Promise<StartupOutcome> | null = null;
 
-function getStartupAuthPromise(): Promise<StartupResult | null> {
-  if (!startupAuthPromise) {
-    startupAuthPromise = (async () => {
+const STARTUP_ATTEMPTS = 3;
+const STARTUP_RETRY_DELAY_MS = 600;
+
+/** Only an explicit 401/403 from the backend means the session is really gone. Everything else is a transient failure. */
+const isSessionRejection = (error: unknown) => error instanceof ApiClientError && (error.status === 401 || error.status === 403);
+
+/**
+ * Restores the session from the HttpOnly refresh cookie. The user is only sent to login when the backend rejected the
+ * session; network errors, timeouts and 5xx responses are retried and then reported as 'unavailable' (session kept).
+ */
+async function restoreSession(): Promise<StartupOutcome> {
+  for (let attempt = 1; attempt <= STARTUP_ATTEMPTS; attempt += 1) {
+    try {
       await refreshSession();
       const profile = await getCurrentAdmin();
-      return { admin: profile.admin, workspace: profile.workspace };
-    })().catch(() => null);
+      return { kind: 'restored', admin: profile.admin, workspace: profile.workspace };
+    } catch (error) {
+      if (isSessionRejection(error)) return { kind: 'rejected' };
+      if (attempt < STARTUP_ATTEMPTS) await new Promise((resolve) => setTimeout(resolve, STARTUP_RETRY_DELAY_MS * attempt));
+    }
+  }
+  return { kind: 'unavailable' };
+}
+
+function getStartupAuthPromise(): Promise<StartupOutcome> {
+  if (!startupAuthPromise) {
+    const attempt = restoreSession().then((outcome) => {
+      // A transient outcome must not be cached: the next call (Retry) starts a fresh restoration.
+      if (outcome.kind === 'unavailable' && startupAuthPromise === attempt) startupAuthPromise = null;
+      return outcome;
+    });
+    startupAuthPromise = attempt;
   }
   return startupAuthPromise;
 }
@@ -212,8 +242,12 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
     async function bootstrap() {
       const startup = await getStartupAuthPromise();
       if (!active) return;
-      if (startup) {
+      if (startup.kind === 'restored') {
         await applySession(startup.admin, startup.workspace);
+        return;
+      }
+      if (startup.kind === 'unavailable') {
+        setStatus('unavailable');
         return;
       }
       markUnauthenticated();
@@ -222,6 +256,14 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
     return () => {
       active = false;
     };
+  }, [applySession, markUnauthenticated]);
+
+  const retrySession = useCallback(async () => {
+    setStatus('loading');
+    const startup = await getStartupAuthPromise();
+    if (startup.kind === 'restored') await applySession(startup.admin, startup.workspace);
+    else if (startup.kind === 'unavailable') setStatus('unavailable');
+    else markUnauthenticated();
   }, [applySession, markUnauthenticated]);
 
   const admin = useMemo<AuthenticatedAdmin | null>(() => {
@@ -246,8 +288,8 @@ export function AuthProvider({ children }: Readonly<{ children: React.ReactNode 
 
   const value = useMemo<AuthContextValue>(() => ({
     status, admin, workspace, workspaceContext, workspaceStatus, capabilities, passwordChangeRequired: Boolean(admin?.passwordChangeRequired),
-    hasCapability, hasPlatformCapability, login, logout, refreshCurrentAdmin, completePasswordChange, selectWorkspace, leaveWorkspace
-  }), [admin, capabilities, completePasswordChange, hasCapability, hasPlatformCapability, leaveWorkspace, login, logout, refreshCurrentAdmin, selectWorkspace, status, workspace, workspaceContext, workspaceStatus]);
+    hasCapability, hasPlatformCapability, login, logout, refreshCurrentAdmin, retrySession, completePasswordChange, selectWorkspace, leaveWorkspace
+  }), [admin, retrySession, capabilities, completePasswordChange, hasCapability, hasPlatformCapability, leaveWorkspace, login, logout, refreshCurrentAdmin, selectWorkspace, status, workspace, workspaceContext, workspaceStatus]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

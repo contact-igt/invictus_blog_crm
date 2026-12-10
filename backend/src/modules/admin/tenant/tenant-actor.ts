@@ -9,6 +9,7 @@ export interface TenantActor {
   role: TenantActorRole;
   clientId: string;
   clientPublicId: string;
+  clientSlug: string;
 }
 
 export function tenantActor(request: Request): TenantActor {
@@ -20,7 +21,8 @@ export function tenantActor(request: Request): TenantActor {
     id: admin.id,
     role: context.tenantRole === 'platform_super_admin' ? 'super_admin' : context.tenantRole,
     clientId: context.clientId,
-    clientPublicId: context.clientPublicId
+    clientPublicId: context.clientPublicId,
+    clientSlug: context.clientSlug
   };
 }
 
