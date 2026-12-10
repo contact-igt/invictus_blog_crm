@@ -89,6 +89,11 @@ describe('production database change authorization (sequelize-config)', () => {
     expect(result.stdout.trim().split(/\r?\n/).pop()).toBe('synthetic_prod');
   });
 
+  it('lets the read-only migration status run without authorization', () => {
+    const result = load({}, ['db:migrate:status']);
+    expect(result.status).toBe(0);
+  });
+
   it('always refuses drops against production, even when authorized', () => {
     const result = load({ ALLOW_PRODUCTION_DB_CHANGES: 'synthetic_prod' }, ['db:drop']);
     expect(result.status).not.toBe(0);

@@ -57,6 +57,7 @@ function productionConfig() {
   if (/^db:(drop|create)$/.test(command) || command === 'db:migrate:undo:all') {
     throw new Error(`Refusing to run "${command}" against production.`);
   }
+  if (command === 'db:migrate:status') return shared; // read-only: lists applied/pending migrations, changes nothing
   if (process.env.ALLOW_PRODUCTION_DB_CHANGES !== selected.DB_NAME) {
     throw new Error(
       'Refusing to change the production database without explicit authorization: set ALLOW_PRODUCTION_DB_CHANGES to the production database name for this command only.'
