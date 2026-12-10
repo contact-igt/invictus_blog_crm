@@ -56,13 +56,15 @@ Removed and not to be restored: `PUBLIC_WEBSITE_URL`, `MAIL_FROM_NAME`, `R2_OBJE
 
 ## Media storage (Cloudflare R2)
 
-All clients share one bucket (`R2_BUCKET_NAME`). The backend generates every key from the verified tenant context:
+All clients share one bucket (`R2_BUCKET_NAME`). The backend builds every key from the verified tenant context:
 
 ```text
-clients/{client_slug}--{client_public_id}/media/{media_id}/{variant}.webp
+{client_slug}/media/{media_id}/{variant}.webp      e.g. rio-hospital/media/<uuid>/original.webp
 ```
 
-The slug and public UUID are immutable client-record values, so changing a company's display name never moves or breaks media. The folder appears on the first upload; nothing is created manually. Logos, favicons, featured images, blog content images and template media are all media assets uploaded through the same service. Existing assets keep the keys and URLs stored on their records (earlier `clients/{public_id}/...` keys remain valid). There is no per-client R2 variable. `R2_PUBLIC_BASE_URL` must be the public domain of the bucket named in `R2_BUCKET_NAME`.
+The client slug is unique (database unique index), immutable (the API rejects it on update and the Client model refuses to change it) and can never be a reserved root (`clients`, `pixel-eye-blog`, `invictus-blog-crm`). Clients are only deactivated, never deleted, so a slug is never reused. Renaming the company's display name changes nothing in storage. The folder appears on the first upload; nothing is created manually. Logos, favicons, featured images, blog content images and template media are all media assets uploaded through the same service.
+
+Existing assets keep the keys and URLs stored on their records. Three layouts are recognised for read, restore, permanent delete and the scheduled purge: `{client_slug}/media/...` (current), `clients/{public_id}/...` and `clients/{slug}--{public_id}/...` (earlier), and the single-client `pixel-eye-blog/...` / `invictus-blog-crm/...` prefixes. Each operation verifies that a key belongs to the acting client before touching storage. There is no per-client R2 variable and no `R2_OBJECT_PREFIX`. `R2_PUBLIC_BASE_URL` must be the public domain of the bucket named in `R2_BUCKET_NAME`; stored media URLs are always presented on the current base URL.
 
 ## Development commands
 

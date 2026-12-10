@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { env } from '../../config/environment.js';
 import { logger } from '../../config/logger.js';
 import { ApiError } from '../../utils/api-error.js';
+import { isReservedClientSlug } from '../../utils/client-slug.js';
 
 const R2_TIMEOUT_MS = 15_000;
 function hasUnsafeObjectKeyCharacter(key: string): boolean {
@@ -118,42 +119,46 @@ const CLIENT_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const UUID_PATTERN = /^[a-f0-9-]{36}$/i;
 
 export interface R2ClientIdentity {
-  /** Immutable registered client slug (lowercase letters, digits, single hyphens). */
+  /** Immutable registered client slug (lowercase letters, digits, single hyphens). Becomes the root folder. */
   slug: string;
-  /** Immutable public UUID of the client. */
-  publicId: string;
 }
 
 /**
- * Readable, immutable per-client storage folder: clients/{client_slug}--{client_public_id}.
- * Both parts come from the verified tenant context (never from the browser) and are the immutable client record values,
- * so renaming the company's display name never moves or breaks existing objects. Slugs allow single hyphens only, so the
- * "--" separator is unambiguous. The folder needs no manual creation: object storage creates the prefix on first upload.
+ * Per-client root folder: the client's immutable, unique registered slug (for example "rio-hospital").
+ * The slug comes from the verified tenant context (never from the browser), is unique in the database, can never be edited
+ * (see the Client model guard) and can never equal a reserved storage root. Renaming the company's display name therefore never
+ * moves or breaks existing objects. The folder needs no manual creation: object storage creates the prefix on first upload.
  */
 export function buildClientStoragePrefix(client: R2ClientIdentity): string {
-  if (typeof client.slug !== 'string' || client.slug.length < 2 || client.slug.length > 63 || !CLIENT_SLUG_PATTERN.test(client.slug)) {
+  const slug = client.slug;
+  if (typeof slug !== 'string' || slug.length < 2 || slug.length > 63 || !CLIENT_SLUG_PATTERN.test(slug) || isReservedClientSlug(slug)) {
     throw new ApiError(400, 'Client slug is invalid');
   }
-  if (!UUID_PATTERN.test(client.publicId)) throw new ApiError(400, 'Client public ID is invalid');
-  return `clients/${client.slug}--${client.publicId.toLowerCase()}`;
+  return slug;
 }
 
-/** Server-generated key: clients/{client_slug}--{client_public_id}/media/{media_id}/{variant}.webp. Never built from browser input. */
+/** Server-generated key: {client_slug}/media/{media_id}/{variant}.webp. Never built from browser input. */
 export function generateR2ObjectKey(client: R2ClientIdentity, mediaId: string = randomUUID(), variant: R2VariantName = 'original'): string {
   if (!UUID_PATTERN.test(mediaId)) throw new ApiError(400, 'Media object ID is invalid');
   return `${buildClientStoragePrefix(client)}/media/${mediaId}/${variant}.webp`;
 }
 
 /**
- * Whether a stored object key may be managed by this client. Keys in the shared clients/ namespace must carry the client's
- * own public UUID (current clients/{slug}--{uuid}/ layout or the earlier clients/{uuid}/ layout). Keys outside that namespace
- * are legacy objects, which stay governed by the tenant-scoped database record that references them.
+ * Whether a stored object key may be managed by this client. Three layouts exist:
+ *  - {client_slug}/media/...                  current: the first folder must be this client's own slug.
+ *  - clients/{uuid}/... and clients/{slug}--{uuid}/...   earlier: the folder must carry this client's public UUID.
+ *  - pixel-eye-blog/... , invictus-blog-crm/...         single-client era: reserved roots no client slug can take; these
+ *    stay governed by the tenant-scoped database record that references them.
+ * Anything else (another client's slug, an unknown root) is rejected.
  */
-export function isObjectKeyOwnedByClient(key: string, clientPublicId: string): boolean {
-  if (!key.startsWith('clients/')) return true;
-  const folder = key.split('/')[1] ?? '';
-  const id = clientPublicId.toLowerCase();
-  return folder === id || folder.endsWith(`--${id}`);
+export function isObjectKeyOwnedByClient(key: string, client: { slug: string; publicId: string }): boolean {
+  const [root = '', second = ''] = key.split('/');
+  if (root === 'clients') {
+    const id = client.publicId.toLowerCase();
+    return second === id || second.endsWith(`--${id}`);
+  }
+  if (isReservedClientSlug(root)) return true;
+  return root === client.slug && second === 'media';
 }
 
 /**

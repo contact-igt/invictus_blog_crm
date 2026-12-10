@@ -27,6 +27,22 @@ export function initializeClientTable(sequelize: Sequelize): typeof Client {
     status: { type: DataTypes.ENUM(...clientStatuses), allowNull: false, defaultValue: 'pending' },
     createdAt: { type: DataTypes.DATE, allowNull: false, field: 'created_at' },
     updatedAt: { type: DataTypes.DATE, allowNull: false, field: 'updated_at' }
-  }, { sequelize, modelName: 'Client', tableName: tableNames.CLIENTS, underscored: true, timestamps: true });
+  }, {
+    sequelize,
+    modelName: 'Client',
+    tableName: tableNames.CLIENTS,
+    underscored: true,
+    timestamps: true,
+    hooks: {
+      // The slug is the client's permanent storage folder and part of its public identity: it can be set once, never edited.
+      beforeUpdate(client) {
+        if (client.changed('clientSlug')) throw new Error('client_slug is immutable');
+      },
+      beforeBulkUpdate(options) {
+        const fields = (options as unknown as { attributes?: Record<string, unknown> }).attributes;
+        if (fields && ('clientSlug' in fields || 'client_slug' in fields)) throw new Error('client_slug is immutable');
+      }
+    }
+  });
   return Client;
 }

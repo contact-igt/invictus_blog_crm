@@ -1,6 +1,7 @@
 import { Op, UniqueConstraintError, type Transaction } from 'sequelize';
 import { randomBytes } from 'node:crypto';
 import { sequelize } from '../../config/database.js';
+import { isReservedClientSlug } from '../../utils/client-slug.js';
 import { ApiError } from '../../utils/api-error.js';
 import { AdminUserClient } from '../../database/tables/admin-user-clients.table.js';
 import { Client, type ClientStatus } from '../../database/tables/clients.table.js';
@@ -64,7 +65,7 @@ async function generateUniqueSlug(name: string, transaction: Transaction, random
   if (randomSuffix) return `${base}-${randomBytes(3).toString('hex')}`;
   const rows = await Client.findAll({ where: { clientSlug: { [Op.like]: `${base}%` } }, attributes: ['clientSlug'], transaction }); // base only contains [a-z0-9-], so no LIKE escaping is needed
   const taken = new Set(rows.map((row) => row.clientSlug));
-  if (!taken.has(base)) return base;
+  if (!taken.has(base) && !isReservedClientSlug(base)) return base;
   for (let i = 2; i < 1000; i += 1) {
     const candidate = `${base}-${i}`;
     if (!taken.has(candidate)) return candidate;

@@ -1,11 +1,13 @@
 import { z } from 'zod';
+import { isReservedClientSlug } from '../../utils/client-slug.js';
 import { clientMembershipRoles } from '../../database/tables/admin-user-clients.table.js';
 import { publicTenantSettingKeys } from '../../database/tables/system-settings.table.js';
 import { settingDefinitionByKey } from '../settings/settings.definitions.js';
 
 const trimmed = (max: number) => z.string().trim().min(1).max(max);
 
-export const clientSlugSchema = z.string().trim().toLowerCase().min(2).max(63).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Use lowercase letters, numbers and single hyphens');
+export const clientSlugSchema = z.string().trim().toLowerCase().min(2).max(63).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Use lowercase letters, numbers and single hyphens')
+  .refine((slug) => !isReservedClientSlug(slug), 'This slug is reserved for storage and cannot be used');
 const hostSchema = z.string().trim().toLowerCase().max(253).regex(/^(localhost|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/, 'Use a bare hostname without scheme, port or path');
 const secretLikeKey = /(secret|password|passwd|token|api[_-]?key|private[_-]?key|credential)/i;
 

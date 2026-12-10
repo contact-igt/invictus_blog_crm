@@ -22,15 +22,18 @@ import { createMediaService } from '../src/modules/media/media.service.js';
 import {
   buildClientStoragePrefix,
   generateR2ObjectKey,
-  isObjectKeyOwnedByClient
+  isObjectKeyOwnedByClient,
+  resolveMediaPublicUrl
 } from '../src/services/integrations/cloudflare.service.js';
-import { resolveMediaPublicUrl } from '../src/services/integrations/cloudflare.service.js';
 import { slugify } from '../src/modules/platform/platform-clients.service.js';
+import { clientSlugSchema } from '../src/modules/platform/platform.validation.js';
+import { Client, initializeClientTable } from '../src/database/tables/clients.table.js';
+import { sequelize } from '../src/config/database.js';
 import type { TenantActor } from '../src/modules/admin/tenant/tenant-actor.js';
 
 const uuid = (n: number) => `${String(n).repeat(8)}-aaaa-4aaa-8aaa-${String(n).repeat(12)}`;
-const clientA = { id: '1', publicId: uuid(1), slug: 'acme-eye-care' };
-const clientB = { id: '2', publicId: uuid(2), slug: 'bright-smiles' };
+const clientA = { id: '1', publicId: uuid(1), slug: 'rio-hospital' };
+const clientB = { id: '2', publicId: uuid(2), slug: 'birthwave' };
 
 const jpeg = (size = 2048) => {
   const buffer = Buffer.alloc(size, 1);
@@ -68,8 +71,9 @@ function harness() {
     imageProcessor: fakeProcessor,
     uploadObject: (async (input: { key: string }) => { uploaded.push(input.key); return { key: input.key, bucket: 'b', url: '', contentType: 'image/webp', cacheControl: '' }; }) as never,
     deleteObjects: (async (keys: string[]) => { deleted.push(...keys); }) as never,
+    verifyObjects: (async () => undefined) as never,
     auditWriter: (async () => undefined) as never,
-    clientPublicIdLookup: async () => new Map([[clientA.id, clientA.publicId], [clientB.id, clientB.publicId]])
+    clientPublicIdLookup: async () => new Map([[clientA.id, { slug: clientA.slug, publicId: clientA.publicId }], [clientB.id, { slug: clientB.slug, publicId: clientB.publicId }]])
   });
   return { service, rows, uploaded, deleted };
 }
@@ -78,20 +82,26 @@ const upload = (service: ReturnType<typeof harness>['service'], client: typeof c
   service.uploadMediaAsset({ file: jpeg(), body: { purpose, uploaded_by: 'admin-1', ...extraBody } as never, client });
 
 const actorFor = (client: typeof clientA): TenantActor => ({ id: 'admin-1', role: 'client_admin', clientId: client.id, clientPublicId: client.publicId, clientSlug: client.slug });
+const owner = (client: typeof clientA) => ({ slug: client.slug, publicId: client.publicId });
 
-describe('tenant media storage keys', () => {
-  it('builds readable immutable folders: clients/{slug}--{public_id}/media/{media_id}/{variant}.webp', () => {
+describe('root-level company folders: {client_slug}/media/{media_id}/{variant}.webp', () => {
+  it('uses the immutable company slug as the root folder, with no clients/ parent and no UUID suffix', () => {
     const mediaId = uuid(9);
-    expect(generateR2ObjectKey(clientA, mediaId, 'hero')).toBe(`clients/acme-eye-care--${clientA.publicId}/media/${mediaId}/hero.webp`);
-    expect(buildClientStoragePrefix(clientB)).toBe(`clients/bright-smiles--${clientB.publicId}`);
+    expect(generateR2ObjectKey({ slug: 'rio-hospital' }, mediaId, 'original')).toBe(`rio-hospital/media/${mediaId}/original.webp`);
+    expect(generateR2ObjectKey({ slug: 'pixel-eye-hospitals' }, mediaId, 'hero')).toBe(`pixel-eye-hospitals/media/${mediaId}/hero.webp`);
+    expect(buildClientStoragePrefix({ slug: 'birthwave' })).toBe('birthwave');
   });
 
-  it('rejects malformed slugs and ids so a crafted value can never alter the path', () => {
-    for (const slug of ['', 'a', 'Has Space', '../evil', 'two--hyphens', 'trailing-', '-leading', 'a/b', 'x'.repeat(64)]) {
-      expect(() => buildClientStoragePrefix({ slug, publicId: clientA.publicId })).toThrow();
+  it('rejects malformed or reserved slugs so a crafted value can never alter the path or collide with an older layout', () => {
+    for (const slug of ['', 'a', 'Has Space', '../evil', 'two--hyphens', 'trailing-', '-leading', 'a/b', 'x'.repeat(64), 'clients', 'pixel-eye-blog', 'invictus-blog-crm']) {
+      expect(() => buildClientStoragePrefix({ slug })).toThrow();
     }
-    expect(() => buildClientStoragePrefix({ slug: 'ok-slug', publicId: '../../etc' })).toThrow();
-    expect(() => generateR2ObjectKey(clientA, '../../x')).toThrow();
+    expect(() => generateR2ObjectKey({ slug: 'ok-slug' }, '../../x')).toThrow();
+  });
+
+  it('refuses to register a reserved slug', () => {
+    for (const slug of ['clients', 'pixel-eye-blog', 'invictus-blog-crm']) expect(clientSlugSchema.safeParse(slug).success).toBe(false);
+    expect(clientSlugSchema.safeParse('rio-hospital').success).toBe(true);
   });
 
   it.each([
@@ -99,24 +109,34 @@ describe('tenant media storage keys', () => {
     ['  Café   Ñandú  ', 'cafe-nandu'],
     ['日本語の会社', 'client'],
     ['A/B "Test" <Co>', 'a-b-test-co']
-  ])('company name %j yields a path-safe slug (%s) that builds a valid prefix', (name, expected) => {
+  ])('company name %j yields a path-safe slug (%s) that builds a valid folder', (name, expected) => {
     const slug = slugify(name);
     expect(slug).toBe(expected);
-    expect(buildClientStoragePrefix({ slug, publicId: clientA.publicId })).toMatch(/^clients\/[a-z0-9-]+--[a-f0-9-]{36}$/);
+    expect(buildClientStoragePrefix({ slug })).toBe(expected);
   });
 
-  it('keeps similar or duplicate company names in separate folders because the public id is part of the path', () => {
-    const first = buildClientStoragePrefix({ slug: slugify('Acme Eye Care'), publicId: uuid(1) });
-    const second = buildClientStoragePrefix({ slug: slugify('Acme Eye Care'), publicId: uuid(2) });
-    const third = buildClientStoragePrefix({ slug: slugify('Acme  Eye-Care'), publicId: uuid(3) });
-    expect(new Set([first, second, third]).size).toBe(3);
+  it('keeps duplicate or similar company names in separate folders because each gets its own unique slug', () => {
+    // The database enforces unique slugs; registration appends -2, -3, ... to a taken slug.
+    const folders = ['acme-eye-care', 'acme-eye-care-2', 'acme-eye-care-3'].map((slug) => buildClientStoragePrefix({ slug }));
+    expect(new Set(folders).size).toBe(3);
   });
 
-  it('does not depend on the display name: only the immutable slug and public id build the key', () => {
-    const before = generateR2ObjectKey({ slug: clientA.slug, publicId: clientA.publicId }, uuid(9));
-    // A renamed company keeps the same registered slug/public id, so keys (and stored URLs) are unchanged.
-    const afterRename = generateR2ObjectKey({ slug: clientA.slug, publicId: clientA.publicId }, uuid(9));
+  it('does not depend on the company display name: only the immutable slug builds the key', () => {
+    const before = generateR2ObjectKey({ slug: clientA.slug }, uuid(9));
+    const afterRename = generateR2ObjectKey({ slug: clientA.slug }, uuid(9)); // renamed company, same registered slug
     expect(afterRename).toBe(before);
+  });
+});
+
+describe('slug immutability', () => {
+  it('the Client model refuses to change client_slug', async () => {
+    initializeClientTable(sequelize);
+    const client = Client.build({ id: 1, publicId: uuid(1), clientName: 'Rio', clientSlug: 'rio-hospital', status: 'active' } as never, { isNewRecord: false, raw: true });
+    client.set('clientName', 'Rio Hospital Group');
+    await expect(Client.runHooks('beforeUpdate', client)).resolves.not.toThrow();
+    client.set('clientSlug', 'something-else');
+    await expect(Client.runHooks('beforeUpdate', client)).rejects.toThrow(/immutable/);
+    await expect(Client.runHooks('beforeBulkUpdate', { attributes: { clientSlug: 'x' } })).rejects.toThrow(/immutable/);
   });
 });
 
@@ -128,20 +148,21 @@ describe('mocked two-tenant upload', () => {
     await upload(h.service, clientB, 'hero');
   });
 
-  it('stores every variant of each client under that client\'s own folder', () => {
-    const a = h.uploaded.filter((key) => key.startsWith(`clients/acme-eye-care--${clientA.publicId}/media/`));
-    const b = h.uploaded.filter((key) => key.startsWith(`clients/bright-smiles--${clientB.publicId}/media/`));
+  it('stores every variant of each client under that client\'s own root folder', () => {
+    const a = h.uploaded.filter((key) => key.startsWith('rio-hospital/media/'));
+    const b = h.uploaded.filter((key) => key.startsWith('birthwave/media/'));
     expect(a).toHaveLength(6);
     expect(b).toHaveLength(6);
     expect(a.length + b.length).toBe(h.uploaded.length);
+    expect(h.uploaded.some((key) => key.startsWith('clients/'))).toBe(false);
     expect(h.uploaded.every((key) => key.endsWith('.webp'))).toBe(true);
   });
 
-  it('records the generated key, bucket and public URL on the tenant-scoped asset', () => {
+  it('records the generated key, bucket and a public URL built from R2_PUBLIC_BASE_URL', () => {
     const [rowA, rowB] = h.rows;
     expect(rowA!.clientId).toBe(clientA.id);
     expect(rowB!.clientId).toBe(clientB.id);
-    expect(rowA!.originalObjectKey).toMatch(new RegExp(`^clients/acme-eye-care--${clientA.publicId}/media/[a-f0-9-]{36}/original\\.webp$`));
+    expect(rowA!.originalObjectKey).toMatch(/^rio-hospital\/media\/[a-f0-9-]{36}\/original\.webp$/);
     expect(rowA!.originalUrl).toBe(`https://media.example.invalid/${rowA!.originalObjectKey}`);
     expect(rowA!.bucketName).toBe('synthetic-media-bucket');
   });
@@ -149,36 +170,36 @@ describe('mocked two-tenant upload', () => {
   it('ignores any client-supplied folder or tenant field in the request body', async () => {
     const local = harness();
     await upload(local.service, clientA, 'content', { folder: 'clients/evil', client_id: clientB.id, client_slug: clientB.slug, prefix: '../x' });
-    expect(local.uploaded.every((key) => key.startsWith(`clients/acme-eye-care--${clientA.publicId}/`))).toBe(true);
+    expect(local.uploaded.every((key) => key.startsWith('rio-hospital/media/'))).toBe(true);
     expect(local.rows[0]!.clientId).toBe(clientA.id);
   });
 
-  it.each(['avatar', 'thumbnail', 'card', 'content', 'hero'] as const)('uses the same client folder for %s uploads (logo, featured, content and template media)', async (purpose) => {
+  it.each(['avatar', 'thumbnail', 'card', 'content', 'hero'] as const)('uses the same company folder for %s uploads (logo, featured, content and template media)', async (purpose) => {
     const local = harness();
     await upload(local.service, clientB, purpose);
-    expect(local.uploaded.every((key) => key.startsWith(`clients/bright-smiles--${clientB.publicId}/media/`))).toBe(true);
+    expect(local.uploaded.every((key) => key.startsWith('birthwave/media/'))).toBe(true);
   });
 });
 
 describe('cross-tenant isolation', () => {
-  it('rejects reading, editing, trashing and deleting another client\'s asset as not found', async () => {
+  it('rejects reading, editing, trashing, restoring and deleting another client\'s asset as not found', async () => {
     const h = harness();
     const asset = await upload(h.service, clientA);
     const intruder = actorFor(clientB);
     await expect(h.service.getMediaAsset(asset.id, clientB.id)).rejects.toMatchObject({ statusCode: 404 });
     await expect(h.service.updateMediaAsset(asset.id, { alt_text: 'x' }, intruder)).rejects.toMatchObject({ statusCode: 404 });
     await expect(h.service.moveMediaAssetToTrash(asset.id, intruder)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(h.service.restoreMediaAsset(asset.id, intruder)).rejects.toMatchObject({ statusCode: 404 });
     await expect(h.service.permanentlyDeleteMediaAsset(asset.id, intruder)).rejects.toMatchObject({ statusCode: 404 });
     expect(h.deleted).toHaveLength(0);
   });
 
-  it('refuses to delete objects stored under another client\'s folder even if a record points at them', async () => {
+  it('refuses permanent deletion and restore when a record points into another client\'s folder', async () => {
     const h = harness();
     const asset = await upload(h.service, clientA);
-    const row = h.rows[0]!;
-    row.status = 'trashed';
-    row.originalObjectKey = `clients/bright-smiles--${clientB.publicId}/media/${uuid(7)}/original.webp`;
+    Object.assign(h.rows[0]!, { status: 'trashed', originalObjectKey: `birthwave/media/${uuid(7)}/original.webp`, variantsJson: {} });
     await expect(h.service.permanentlyDeleteMediaAsset(asset.id, actorFor(clientA))).rejects.toMatchObject({ statusCode: 409 });
+    await expect(h.service.restoreMediaAsset(asset.id, actorFor(clientA))).rejects.toMatchObject({ statusCode: 409 });
     expect(h.deleted).toHaveLength(0);
   });
 
@@ -188,28 +209,53 @@ describe('cross-tenant isolation', () => {
     h.rows[0]!.status = 'trashed';
     await h.service.permanentlyDeleteMediaAsset(asset.id, actorFor(clientA));
     expect(h.deleted.length).toBeGreaterThan(0);
-    expect(h.deleted.every((key) => key.startsWith(`clients/acme-eye-care--${clientA.publicId}/`))).toBe(true);
+    expect(h.deleted.every((key) => key.startsWith('rio-hospital/media/'))).toBe(true);
   });
 });
 
-describe('existing media compatibility', () => {
-  it('still recognises the earlier clients/{public_id}/ layout, the new layout and non-clients legacy keys as owned', () => {
-    const id = clientA.publicId;
-    expect(isObjectKeyOwnedByClient(`clients/${id}/media/${uuid(5)}/original.webp`, id)).toBe(true);
-    expect(isObjectKeyOwnedByClient(`clients/acme-eye-care--${id}/media/${uuid(5)}/original.webp`, id)).toBe(true);
-    expect(isObjectKeyOwnedByClient(`pixel-eye-blog/media/${uuid(5)}/original.webp`, id)).toBe(true);
-    expect(isObjectKeyOwnedByClient(`clients/${clientB.publicId}/media/${uuid(5)}/original.webp`, id)).toBe(false);
-    expect(isObjectKeyOwnedByClient(`clients/bright-smiles--${clientB.publicId}/media/x/original.webp`, id)).toBe(false);
+describe('ownership across all three storage layouts', () => {
+  const id = clientA.publicId;
+  const m = uuid(5);
+
+  it('accepts a client\'s own keys in the current and both earlier clients/ layouts', () => {
+    expect(isObjectKeyOwnedByClient(`rio-hospital/media/${m}/original.webp`, owner(clientA))).toBe(true);
+    expect(isObjectKeyOwnedByClient(`clients/${id}/media/${m}/original.webp`, owner(clientA))).toBe(true);
+    expect(isObjectKeyOwnedByClient(`clients/rio-hospital--${id}/media/${m}/original.webp`, owner(clientA))).toBe(true);
   });
 
-  it('permanently deletes an existing asset stored with the earlier layout using its stored keys unchanged', async () => {
+  it('keeps the single-client era prefixes (reserved roots) governed by the tenant-scoped record', () => {
+    expect(isObjectKeyOwnedByClient(`pixel-eye-blog/media/${m}/original.webp`, owner(clientA))).toBe(true);
+    expect(isObjectKeyOwnedByClient(`invictus-blog-crm/media/${m}/original.webp`, owner(clientA))).toBe(true);
+  });
+
+  it('rejects another client\'s keys in every layout, and unknown roots', () => {
+    expect(isObjectKeyOwnedByClient(`birthwave/media/${m}/original.webp`, owner(clientA))).toBe(false);
+    expect(isObjectKeyOwnedByClient(`clients/${clientB.publicId}/media/${m}/original.webp`, owner(clientA))).toBe(false);
+    expect(isObjectKeyOwnedByClient(`clients/birthwave--${clientB.publicId}/media/${m}/original.webp`, owner(clientA))).toBe(false);
+    expect(isObjectKeyOwnedByClient(`rio-hospital/other/${m}/original.webp`, owner(clientA))).toBe(false);
+    expect(isObjectKeyOwnedByClient(`unknown-root/media/${m}/original.webp`, owner(clientA))).toBe(false);
+  });
+
+  it.each([
+    ['earlier clients/{uuid}/ layout', `clients/${clientA.publicId}/media/${uuid(6)}/original.webp`],
+    ['earlier clients/{slug}--{uuid}/ layout', `clients/rio-hospital--${clientA.publicId}/media/${uuid(6)}/original.webp`],
+    ['single-client pixel-eye-blog/ layout', `pixel-eye-blog/media/${uuid(6)}/original.webp`]
+  ])('still permanently deletes existing media stored in the %s using its stored keys and URL unchanged', async (_label, legacyKey) => {
     const h = harness();
     const asset = await upload(h.service, clientA);
-    const legacyKey = `clients/${clientA.publicId}/media/${uuid(6)}/original.webp`;
-    Object.assign(h.rows[0]!, { status: 'trashed', originalObjectKey: legacyKey, variantsJson: {}, originalUrl: `https://media.example.invalid/${legacyKey}` });
+    const storedUrl = `https://media.example.invalid/${legacyKey}`;
+    Object.assign(h.rows[0]!, { status: 'trashed', originalObjectKey: legacyKey, variantsJson: {}, originalUrl: storedUrl });
     await h.service.permanentlyDeleteMediaAsset(asset.id, actorFor(clientA));
     expect(h.deleted).toEqual([legacyKey]);
-    expect(h.rows[0]!.originalUrl).toBe(`https://media.example.invalid/${legacyKey}`);
+    expect(h.rows[0]!.originalUrl).toBe(storedUrl);
+  });
+
+  it('restores existing media from the earlier layouts', async () => {
+    const h = harness();
+    const asset = await upload(h.service, clientA);
+    Object.assign(h.rows[0]!, { status: 'trashed', originalObjectKey: `clients/${id}/media/${uuid(6)}/original.webp`, variantsJson: {} });
+    const restored = await h.service.restoreMediaAsset(asset.id, actorFor(clientA));
+    expect(restored.status).toBe('active');
   });
 });
 
@@ -223,8 +269,8 @@ describe('scheduled purge ownership protection', () => {
     h.rows.forEach(trash);
     const result = await h.service.purgeExpiredTrashedMediaAssets({ now: new Date() });
     expect(result).toMatchObject({ scanned: 2, purged: 2, failed: 0 });
-    expect(h.deleted.filter((key) => key.includes(clientA.publicId))).toHaveLength(6);
-    expect(h.deleted.filter((key) => key.includes(clientB.publicId))).toHaveLength(6);
+    expect(h.deleted.filter((key) => key.startsWith('rio-hospital/'))).toHaveLength(6);
+    expect(h.deleted.filter((key) => key.startsWith('birthwave/'))).toHaveLength(6);
   });
 
   it('refuses and flags an asset whose keys point into another client\'s folder; other assets still purge', async () => {
@@ -232,13 +278,13 @@ describe('scheduled purge ownership protection', () => {
     await upload(h.service, clientA);
     await upload(h.service, clientB);
     h.rows.forEach(trash);
-    h.rows[0]!.originalObjectKey = `clients/bright-smiles--${clientB.publicId}/media/${uuid(8)}/original.webp`;
+    h.rows[0]!.originalObjectKey = `birthwave/media/${uuid(8)}/original.webp`;
     h.rows[0]!.variantsJson = {};
     const result = await h.service.purgeExpiredTrashedMediaAssets({ now: new Date() });
     expect(result).toMatchObject({ scanned: 2, purged: 1, failed: 1 });
     expect(h.rows[0]!.status).toBe('delete_failed');
-    expect(h.deleted.some((key) => key.includes('bright-smiles--') && key === h.rows[0]!.originalObjectKey)).toBe(false);
-    expect(h.deleted.every((key) => key.includes(clientB.publicId))).toBe(true);
+    expect(h.deleted.every((key) => key.startsWith('birthwave/'))).toBe(true);
+    expect(h.deleted).not.toContain(h.rows[0]!.originalObjectKey);
   });
 
   it('refuses an asset whose owning client cannot be resolved', async () => {
@@ -251,11 +297,13 @@ describe('scheduled purge ownership protection', () => {
     expect(h.deleted).toHaveLength(0);
   });
 
-  it('still purges existing assets stored with the earlier clients/{public_id}/ layout', async () => {
+  it.each([
+    `clients/${clientA.publicId}/media/${uuid(4)}/original.webp`,
+    `clients/rio-hospital--${clientA.publicId}/media/${uuid(4)}/original.webp`
+  ])('still purges existing assets stored with the earlier layout %s', async (legacy) => {
     const h = harness();
     await upload(h.service, clientA);
     h.rows.forEach(trash);
-    const legacy = `clients/${clientA.publicId}/media/${uuid(4)}/original.webp`;
     Object.assign(h.rows[0]!, { originalObjectKey: legacy, variantsJson: {} });
     const result = await h.service.purgeExpiredTrashedMediaAssets({ now: new Date() });
     expect(result).toMatchObject({ purged: 1, failed: 0 });
@@ -264,10 +312,11 @@ describe('scheduled purge ownership protection', () => {
 });
 
 describe('public media URLs follow the configured base URL', () => {
-  const key = `clients/acme-eye-care--${clientA.publicId}/media/${uuid(3)}/hero.webp`;
+  const key = `rio-hospital/media/${uuid(3)}/hero.webp`;
 
   it('presents an old stored domain on the current R2_PUBLIC_BASE_URL (domain change keeps existing images working)', () => {
     expect(resolveMediaPublicUrl(`https://pub-oldhash.r2.dev/${key}`)).toBe(`https://media.example.invalid/${key}`);
+    expect(resolveMediaPublicUrl(`https://pub-oldhash.r2.dev/clients/${uuid(1)}/media/${uuid(3)}/original.webp`)).toBe(`https://media.example.invalid/clients/${uuid(1)}/media/${uuid(3)}/original.webp`);
   });
 
   it('leaves URLs already on the current base, and empty values, unchanged', () => {
@@ -279,6 +328,6 @@ describe('public media URLs follow the configured base URL', () => {
   it('builds new upload URLs from the configured base, never a hard-coded domain', async () => {
     const h = harness();
     await upload(h.service, clientA);
-    expect(h.rows[0]!.originalUrl.startsWith('https://media.example.invalid/clients/acme-eye-care--')).toBe(true);
+    expect(h.rows[0]!.originalUrl.startsWith('https://media.example.invalid/rio-hospital/media/')).toBe(true);
   });
 });
