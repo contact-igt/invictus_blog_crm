@@ -54,11 +54,15 @@ interface StatusNotice {
   message: string;
 }
 
-function buildStatusNotice(campaign: Campaign, workerHealth: WorkerHealthResponse | null, healthRequestFailed: boolean): StatusNotice | null {
+function buildStatusNotice(campaign: Campaign, workerHealth: WorkerHealthResponse | null, healthRequestFailed: boolean, canViewWorkerHealth = true): StatusNotice | null {
   const smtpStatus = workerHealth?.smtp_status ?? 'unknown';
   const smtpBlocked = smtpStatus === 'auth_failed' || smtpStatus === 'unavailable' || smtpStatus === 'not_configured';
 
   if (campaign.status === 'queued') {
+    // The shared worker is platform infrastructure: client users cannot read its health, so never show a perpetual "checking" state.
+    if (!canViewWorkerHealth) {
+      return { tone: 'info', message: 'Campaign is queued. Emails are delivered by the shared newsletter service as soon as it picks them up.' };
+    }
     if (healthRequestFailed) {
       return { tone: 'info', message: 'Worker health check failed temporarily. Campaign delivery status will be retried automatically.' };
     }
@@ -430,7 +434,7 @@ export default function CampaignDetailPage() {
 
   const isTerminal = TERMINAL_STATUSES.includes(campaign.status);
   const healthRequestFailed = healthRequestFailures > 0;
-  const notice = buildStatusNotice(campaign, workerHealth, healthRequestFailed);
+  const notice = buildStatusNotice(campaign, workerHealth, healthRequestFailed, canViewWorkerHealth);
   const worker = workerBadge(workerHealth, healthRequestFailed);
   const smtp = smtpBadge(workerHealth);
   const claim = claimBadge(workerHealth);
@@ -488,7 +492,7 @@ export default function CampaignDetailPage() {
       )}
 
       {/* Worker / SMTP health */}
-      {campaign.status !== 'draft' && (
+      {canViewWorkerHealth && campaign.status !== 'draft' && (
         <Card className="p-4">
           <div className="flex flex-wrap items-center gap-x-8 gap-y-3">
             <div className="flex items-center gap-2">

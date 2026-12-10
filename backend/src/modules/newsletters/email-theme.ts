@@ -48,12 +48,21 @@ export function safeEmailHttpUrl(value: string | undefined, fallback?: string): 
   }
 }
 
-export function renderEmailButton(label: string, url: string): string {
+const HEX_COLOUR = /^#[0-9a-f]{6}$/i;
+
+export function emailBrandColours(brand: EmailBrand): { primary: string; secondary: string } {
+  return {
+    primary: HEX_COLOUR.test(brand.primaryColour ?? '') ? (brand.primaryColour as string) : emailBrand.navy,
+    secondary: HEX_COLOUR.test(brand.secondaryColour ?? '') ? (brand.secondaryColour as string) : emailBrand.gold,
+  };
+}
+
+export function renderEmailButton(label: string, url: string, colour: string = emailBrand.blue): string {
   return `
     <table role="presentation" border="0" cellpadding="0" cellspacing="0" style="margin: 0 auto;">
       <tr>
-        <td align="center" bgcolor="${emailBrand.blue}" style="border-radius: 999px;">
-          <a href="${escapeEmailHtml(url)}" style="display: inline-block; min-width: 180px; padding: 15px 28px; border: 1px solid ${emailBrand.blue}; border-radius: 999px; color: ${emailBrand.white}; font-family: 'Bricolage Grotesque', 'Segoe UI', Arial, sans-serif; font-size: 15px; font-weight: 700; line-height: 18px; text-align: center; text-decoration: none;">
+        <td align="center" bgcolor="${colour}" style="border-radius: 999px;">
+          <a href="${escapeEmailHtml(url)}" style="display: inline-block; min-width: 180px; padding: 15px 28px; border: 1px solid ${colour}; border-radius: 999px; color: ${emailBrand.white}; font-family: 'Bricolage Grotesque', 'Segoe UI', Arial, sans-serif; font-size: 15px; font-weight: 700; line-height: 18px; text-align: center; text-decoration: none;">
             ${escapeEmailHtml(label)}
           </a>
         </td>
@@ -82,8 +91,7 @@ interface BrandedEmailShellParams {
 }
 
 export function renderBrandedEmailShell(params: BrandedEmailShellParams): string {
-  const primary = /^#[0-9a-f]{6}$/i.test(params.brand.primaryColour ?? '') ? params.brand.primaryColour : emailBrand.navy;
-  const secondary = /^#[0-9a-f]{6}$/i.test(params.brand.secondaryColour ?? '') ? params.brand.secondaryColour : emailBrand.gold;
+  const { primary, secondary } = emailBrandColours(params.brand);
   const title = escapeEmailHtml(params.documentTitle);
   const preview = escapeEmailHtml(params.previewText);
   const websiteUrl = escapeEmailHtml(params.brand.websiteUrl);

@@ -5,6 +5,7 @@ import {
   escapeEmailHtml,
   escapeEmailMultilineText,
   renderBrandedEmailShell,
+  emailBrandColours,
   renderEmailButton,
   renderEmailTestBanner,
   safeEmailHttpUrl
@@ -26,8 +27,9 @@ export function generateVerificationEmail(
   const safeVerificationUrl = safeEmailHttpUrl(verificationUrl, brand.websiteUrl) as string;
   const previewText = `Confirm your ${brand.name} newsletter subscription. This link expires in ${expiryHours} hours.`;
 
+  const colours = emailBrandColours(brand);
   const contentHtml = `
-    <p style="color: ${emailBrand.gold}; font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; font-weight: 700; letter-spacing: 1.2px; line-height: 18px; margin: 0 0 12px; text-align: center; text-transform: uppercase;">
+    <p style="color: ${colours.secondary}; font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; font-weight: 700; letter-spacing: 1.2px; line-height: 18px; margin: 0 0 12px; text-align: center; text-transform: uppercase;">
       ${escapeEmailHtml(brand.name)} Newsletter
     </p>
     <h1 class="email-title" style="color: ${emailBrand.heading}; font-family: 'Bricolage Grotesque', 'Segoe UI', Arial, sans-serif; font-size: 34px; font-weight: 700; letter-spacing: -0.5px; line-height: 41px; margin: 0 0 18px; text-align: center;">
@@ -36,7 +38,7 @@ export function generateVerificationEmail(
     <p style="color: ${emailBrand.body}; font-family: 'Segoe UI', Arial, sans-serif; font-size: 16px; line-height: 26px; margin: 0 0 28px; text-align: center;">
       Thank you for joining ${escapeEmailHtml(brand.name)}. Confirm your email address to receive our latest articles and updates.
     </p>
-    ${renderEmailButton('Confirm Subscription', safeVerificationUrl)}
+    ${renderEmailButton('Confirm Subscription', safeVerificationUrl, colours.primary)}
     <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="${emailBrand.lightBlue}" style="background-color: ${emailBrand.lightBlue}; border: 1px solid ${emailBrand.border}; border-radius: 12px; margin: 30px 0 0;">
       <tr>
         <td style="padding: 18px 20px;">
@@ -47,7 +49,7 @@ export function generateVerificationEmail(
     </table>
     <p style="color: ${emailBrand.muted}; font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; line-height: 19px; margin: 24px 0 7px;">If the button does not work, copy and paste this link into your browser:</p>
     <p style="font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; line-height: 19px; margin: 0; overflow-wrap: anywhere; word-break: break-all;">
-      <a href="${escapeEmailHtml(safeVerificationUrl)}" style="color: ${emailBrand.blue}; text-decoration: underline;">${escapeEmailHtml(safeVerificationUrl)}</a>
+      <a href="${escapeEmailHtml(safeVerificationUrl)}" style="color: ${colours.primary}; text-decoration: underline;">${escapeEmailHtml(safeVerificationUrl)}</a>
     </p>
     <div style="border-top: 1px solid ${emailBrand.border}; margin: 30px 0 20px;"></div>
     <p style="color: ${emailBrand.muted}; font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; line-height: 19px; margin: 0 0 8px; text-align: center;">You will only receive emails when we publish new articles, and you can unsubscribe at any time.</p>
@@ -119,17 +121,18 @@ export function generateCampaignEmail(params: CampaignEmailParams): EmailTemplat
     `.trim()
     : '';
 
+  const colours = emailBrandColours(params.brand);
   const subscriptionHtml = params.isTest
     ? '<strong>This is a test email. The unsubscribe action is intentionally disabled.</strong>'
-    : `You can <a href="${escapeEmailHtml(safeUnsubscribeUrl as string)}" style="color: ${emailBrand.blue}; font-weight: 700; text-decoration: underline;">unsubscribe here</a> at any time.`;
+    : `You can <a href="${escapeEmailHtml(safeUnsubscribeUrl as string)}" style="color: ${colours.primary}; font-weight: 700; text-decoration: underline;">unsubscribe here</a> at any time.`;
 
   const contentHtml = `
     ${params.isTest ? renderEmailTestBanner('Test email — not sent to subscribers') : ''}
-    <p style="color: ${emailBrand.gold}; font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; font-weight: 700; letter-spacing: 1.2px; line-height: 18px; margin: 0 0 12px; text-align: center; text-transform: uppercase;">Latest Article</p>
+    <p style="color: ${colours.secondary}; font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; font-weight: 700; letter-spacing: 1.2px; line-height: 18px; margin: 0 0 12px; text-align: center; text-transform: uppercase;">Latest Article</p>
     ${featuredImageHtml}
     <h1 class="email-title" style="color: ${emailBrand.heading}; font-family: 'Bricolage Grotesque', 'Segoe UI', Arial, sans-serif; font-size: 34px; font-weight: 700; letter-spacing: -0.5px; line-height: 42px; margin: 0 0 18px; text-align: center;">${escapeEmailHtml(params.blogTitle)}</h1>
     <p style="color: ${emailBrand.body}; font-family: 'Segoe UI', Arial, sans-serif; font-size: 16px; line-height: 27px; margin: 0 0 28px; text-align: center;">${escapeEmailMultilineText(params.blogExcerpt)}</p>
-    ${renderEmailButton('Read Full Article', safeBlogUrl)}
+    ${renderEmailButton('Read Full Article', safeBlogUrl, colours.primary)}
     <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="${emailBrand.lightBlue}" style="background-color: ${emailBrand.lightBlue}; border: 1px solid ${emailBrand.border}; border-radius: 12px; margin: 30px 0 0;">
       <tr>
         <td style="padding: 18px 20px;">
@@ -176,9 +179,10 @@ export function generateSmtpDiagnosticEmail(
   const subject = `[TEST] ${params.brand.name} email delivery check`;
   const previewText = `Your ${params.brand.name} SMTP configuration delivered this diagnostic email successfully.`;
 
+  const colours = emailBrandColours(params.brand);
   const contentHtml = `
     ${renderEmailTestBanner('SMTP diagnostic email')}
-    <p style="color: ${emailBrand.gold}; font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; font-weight: 700; letter-spacing: 1.2px; line-height: 18px; margin: 0 0 12px; text-align: center; text-transform: uppercase;">Delivery Check</p>
+    <p style="color: ${colours.secondary}; font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; font-weight: 700; letter-spacing: 1.2px; line-height: 18px; margin: 0 0 12px; text-align: center; text-transform: uppercase;">Delivery Check</p>
     <h1 class="email-title" style="color: ${emailBrand.heading}; font-family: 'Bricolage Grotesque', 'Segoe UI', Arial, sans-serif; font-size: 32px; font-weight: 700; line-height: 39px; margin: 0 0 18px; text-align: center;">Email delivery is working</h1>
     <p style="color: ${emailBrand.body}; font-family: 'Segoe UI', Arial, sans-serif; font-size: 16px; line-height: 26px; margin: 0 0 26px; text-align: center;">The backend connected to the configured mail provider and delivered this message successfully.</p>
     <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="${emailBrand.lightBlue}" style="background-color: ${emailBrand.lightBlue}; border: 1px solid ${emailBrand.border}; border-radius: 12px;">
