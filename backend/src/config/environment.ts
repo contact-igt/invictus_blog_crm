@@ -17,10 +17,6 @@ function selectStageEnvironment(input: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     selected[key] = input[`${prefix}_${key}`] ?? input[key];
   }
 
-  selected.SMTP_HOST = input.SMTP_HOST ?? input.EMAIL_SERVICE;
-  selected.SMTP_USER = input.SMTP_USER ?? input.EMAIL_USER;
-  selected.SMTP_PASSWORD = input.SMTP_PASSWORD ?? input.EMAIL_PASS;
-
   return selected;
 }
 
@@ -41,11 +37,10 @@ const requiredEnvironmentGroups = {
     'R2_REGION',
     'R2_ENDPOINT',
     'R2_PUBLIC_BASE_URL',
-    'R2_OBJECT_PREFIX',
     'R2_MAX_FILE_SIZE_MB',
     'R2_ALLOWED_IMAGE_TYPES'
   ],
-  smtp: ['SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_USER', 'SMTP_PASSWORD', 'MAIL_FROM_NAME', 'MAIL_FROM_EMAIL']
+  smtp: ['SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_USER', 'SMTP_PASSWORD', 'MAIL_FROM_EMAIL']
 } as const;
 
 export function getEnvironmentCompleteness(input: NodeJS.ProcessEnv) {
@@ -72,10 +67,16 @@ const environmentSchema = z.object({
   DB_PASSWORD: z.string().default(''),
   DB_LOGGING: booleanString,
   ADMIN_FRONTEND_URL: z.string().url().default('http://localhost:3000'),
-  PUBLIC_WEBSITE_URL: z.string().url().default('http://localhost:3000'),
+  // Static origins for the admin frontend / protected APIs only. Client websites are allowed on /public/* from their
+  // registered website_url / public_host (see config/cors.ts), so onboarding a client never edits this.
   CORS_ORIGINS: z.string().default('http://localhost:3000'),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(900_000),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),
+  // Separate public buckets (per caller IP + addressed client). Reads are generous for server-side rendering; writes are strict.
+  PUBLIC_READ_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(3000),
+  PUBLIC_WRITE_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(30),
+  // Number of trusted reverse-proxy hops in front of the API (0 = none; forwarded headers are ignored). Never 'true'.
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
   JWT_ACCESS_SECRET: z.string().min(32),
   JWT_ACCESS_EXPIRES_IN: z.string().regex(/^\d+[smhd]$/).default('15m'),
   JWT_ISSUER: z.string().min(1).default('invictus-blog-crm-api'),
@@ -96,10 +97,8 @@ const environmentSchema = z.object({
   R2_REGION: z.string().default('auto'),
   R2_ENDPOINT: z.string().url().or(z.literal('')).default(''),
   R2_PUBLIC_BASE_URL: z.string().url().or(z.literal('')).default(''),
-  R2_OBJECT_PREFIX: z.string().default('invictus-blog-crm'),
   R2_MAX_FILE_SIZE_MB: z.coerce.number().positive().max(25).default(5),
   R2_ALLOWED_IMAGE_TYPES: z.string().default('image/jpeg,image/png,image/webp,image/avif'),
-  EMAIL_SERVICE: z.string().default(''),
   SMTP_HOST: z.string().default(''),
   SMTP_PORT: z.coerce.number().int().min(1).max(65_535).default(587),
   SMTP_SECURE: booleanString,
@@ -108,9 +107,11 @@ const environmentSchema = z.object({
   SMTP_CONNECTION_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).default(10_000),
   SMTP_GREETING_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).default(10_000),
   SMTP_SOCKET_TIMEOUT_MS: z.coerce.number().int().positive().max(300_000).default(20_000),
-  MAIL_FROM_NAME: z.string().default('Invictus Blog CRM'),
+  // Shared platform sending mailbox. The display name is each client's name; reply-to is a per-client setting.
   MAIL_FROM_EMAIL: z.union([z.literal(''), z.string().email()]).default(''),
-  FEEDBACK_VISITOR_HASH_SECRET: z.string().default('default-feedback-secret-change-in-prod'),
+  // Hashes visitor identifiers for feedback de-duplication. The default exists only so local/dev/test boot; production
+  // requires an explicit, strong, non-placeholder value (enforced in validateEnvironment below).
+  FEEDBACK_VISITOR_HASH_SECRET: z.string().default('local-development-feedback-secret-not-for-prod'),
   // A local-dev-only default so unconfigured dev/test environments still
   // boot. Minimum-strength and placeholder rejection are enforced only for
   // NODE_ENV === 'production' (below, alongside the other
@@ -120,6 +121,7 @@ const environmentSchema = z.object({
   NEWSLETTER_HASH_SECRET: z.string().default('local-development-newsletter-secret-not-for-prod'),
   NEWSLETTER_VERIFICATION_TOKEN_TTL_HOURS: z.coerce.number().int().positive().max(720).default(24),
   NEWSLETTER_VERIFICATION_RESEND_COOLDOWN_MINUTES: z.coerce.number().int().positive().max(1440).default(5),
+  NEWSLETTER_STALE_DELIVERY_MINUTES: z.coerce.number().int().positive().max(1440).default(30),
   NEWSLETTER_WORKER_BATCH_SIZE: z.coerce.number().int().positive().max(500).default(50),
   NEWSLETTER_WORKER_CONCURRENCY: z.coerce.number().int().positive().max(100).default(5),
   NEWSLETTER_WORKER_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().positive().max(300_000).default(10_000),
@@ -131,8 +133,7 @@ const environmentSchema = z.object({
   NEWSLETTER_RATE_LIMIT_PAUSE_SECONDS: z.coerce.number().int().positive().max(86_400).default(300),
   NEWSLETTER_MAX_ATTEMPTS: z.coerce.number().int().positive().max(10).default(3),
   NEWSLETTER_RETRY_BASE_DELAY_SECONDS: z.coerce.number().int().positive().max(3600).default(60),
-  // Phase 1 deliberately leaves tenant data routes and delivery workers off.
-  ENABLE_TENANT_LEGACY_ROUTES: booleanString,
+  // Delivery stays off unless explicitly enabled (set true on the worker service only).
   ENABLE_NEWSLETTER_DELIVERY: booleanString,
   ENABLE_MEDIA_DESTRUCTIVE_JOBS: booleanString,
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info')
@@ -170,42 +171,43 @@ export function validateEnvironment(input: NodeJS.ProcessEnv): Environment {
       'DB_USER',
       'DB_PASSWORD',
       'ADMIN_FRONTEND_URL',
-      'PUBLIC_WEBSITE_URL',
       'CORS_ORIGINS',
       'JWT_ACCESS_SECRET',
-      'NEWSLETTER_HASH_SECRET'
+      'NEWSLETTER_HASH_SECRET',
+      'FEEDBACK_VISITOR_HASH_SECRET'
     ] as const;
     const missing = requiredProductionKeys.filter((key) => !selectedInput[key]?.trim());
     if (missing.length > 0) {
       throw new Error(`Invalid production environment configuration: missing ${missing.join(', ')}`);
     }
 
-    // NEWSLETTER_HASH_SECRET signs unsubscribe tokens (see
-    // unsubscribe-token.service.ts) — a weak or well-known value lets anyone
-    // forge a valid unsubscribe token for any subscriber id. Presence and the
-    // schema-level min(32) (checked above) are not enough on their own: also
-    // reject every known placeholder value, including the local-dev default.
-    const newsletterSecret = result.data.NEWSLETTER_HASH_SECRET.trim();
-    const NEWSLETTER_HASH_SECRET_MIN_LENGTH = 32;
-    const knownNewsletterSecretPlaceholders = new Set([
+    // NEWSLETTER_HASH_SECRET signs unsubscribe tokens (see unsubscribe-token.service.ts) and
+    // FEEDBACK_VISITOR_HASH_SECRET hashes visitor identity for feedback. A weak or well-known value lets anyone forge
+    // unsubscribe tokens or predict visitor hashes. Presence and the schema-level checks are not enough on their own:
+    // also reject every known placeholder value, including the local-dev defaults.
+    const MIN_SECRET_LENGTH = 32;
+    const knownPlaceholders = new Set([
       'default-newsletter-secret-change-in-prod',
+      'default-feedback-secret-change-in-prod',
       'change-me-to-secure-random-value',
-      'local-development-newsletter-secret-not-for-prod'
+      'local-development-newsletter-secret-not-for-prod',
+      'local-development-feedback-secret-not-for-prod'
     ]);
-    const looksLikeAPlaceholder =
-      knownNewsletterSecretPlaceholders.has(newsletterSecret.toLowerCase()) ||
-      /change[\s_-]?me/i.test(newsletterSecret) ||
-      /^default[\s_-]/i.test(newsletterSecret) ||
-      /^local[\s_-]?development/i.test(newsletterSecret);
-    if (looksLikeAPlaceholder) {
-      throw new Error(
-        'Invalid production environment configuration: NEWSLETTER_HASH_SECRET is set to a known placeholder value — replace it with a cryptographically strong random secret'
-      );
-    }
-    if (newsletterSecret.length < NEWSLETTER_HASH_SECRET_MIN_LENGTH) {
-      throw new Error(
-        `Invalid production environment configuration: NEWSLETTER_HASH_SECRET must be at least ${NEWSLETTER_HASH_SECRET_MIN_LENGTH} characters`
-      );
+    for (const key of ['NEWSLETTER_HASH_SECRET', 'FEEDBACK_VISITOR_HASH_SECRET'] as const) {
+      const secret = result.data[key].trim();
+      const looksLikeAPlaceholder =
+        knownPlaceholders.has(secret.toLowerCase()) ||
+        /change[\s_-]?me/i.test(secret) ||
+        /^default[\s_-]/i.test(secret) ||
+        /^local[\s_-]?development/i.test(secret);
+      if (looksLikeAPlaceholder) {
+        throw new Error(
+          `Invalid production environment configuration: ${key} is set to a known placeholder value — replace it with a cryptographically strong random secret`
+        );
+      }
+      if (secret.length < MIN_SECRET_LENGTH) {
+        throw new Error(`Invalid production environment configuration: ${key} must be at least ${MIN_SECRET_LENGTH} characters`);
+      }
     }
   }
 

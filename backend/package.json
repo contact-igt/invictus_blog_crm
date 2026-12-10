@@ -1,5 +1,5 @@
 {
-  "name": "pixel-eye-blog-backend",
+  "name": "invictus-blog-crm-backend",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -8,6 +8,7 @@
     "dev:worker": "tsx watch src/index-newsletter-worker.ts",
     "start": "node dist/server.js",
     "newsletter:worker": "node dist/index-newsletter-worker.js",
+    "prebuild": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",

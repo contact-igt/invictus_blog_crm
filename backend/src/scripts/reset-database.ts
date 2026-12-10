@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { env } from '../config/environment.js';
 import { logger } from '../config/logger.js';
+import { assertLocalInvictusTarget } from './db-maintenance.js';
 
 const resetSteps = [
     { step: 'sequelize-cli db:drop', allowFailure: true },
@@ -28,6 +29,8 @@ function runStep(step: string, allowFailure: boolean): void {
 }
 
 async function main(): Promise<void> {
+    // db:reset drops the database: only ever the local Invictus database, never a hosted one.
+    assertLocalInvictusTarget();
     logger.warn(
         {
             database: env.DB_NAME,

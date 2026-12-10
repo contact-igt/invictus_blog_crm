@@ -1,3 +1,4 @@
+import { env } from '../../config/environment.js';
 import {
   type EmailBrand,
   absoluteWebsiteUrl,
@@ -23,7 +24,7 @@ export function generateVerificationEmail(
   brand: EmailBrand
 ): EmailTemplate {
   const subject = `Confirm Your Subscription to ${brand.name}`;
-  const expiryHours = parseInt(process.env.NEWSLETTER_VERIFICATION_TOKEN_TTL_HOURS || '24', 10);
+  const expiryHours = env.NEWSLETTER_VERIFICATION_TOKEN_TTL_HOURS;
   const safeVerificationUrl = safeEmailHttpUrl(verificationUrl, brand.websiteUrl) as string;
   const previewText = `Confirm your ${brand.name} newsletter subscription. This link expires in ${expiryHours} hours.`;
 

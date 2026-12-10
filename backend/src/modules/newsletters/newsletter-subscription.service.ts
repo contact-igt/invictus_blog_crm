@@ -14,8 +14,8 @@ import { logger } from '../../config/logger.js';
 import { getNewsletterTenantConfig, senderMailOptions, tenantLink, type NewsletterTenantConfig } from './newsletter-tenant.service.js';
 import { createUnsubscribeToken, verifyUnsubscribeToken } from './unsubscribe-token.service.js';
 
-const NEWSLETTER_VERIFICATION_TTL_HOURS = parseInt(process.env.NEWSLETTER_VERIFICATION_TOKEN_TTL_HOURS || '24', 10);
-const NEWSLETTER_RESEND_COOLDOWN_MINUTES = parseInt(process.env.NEWSLETTER_VERIFICATION_RESEND_COOLDOWN_MINUTES || '5', 10);
+const NEWSLETTER_VERIFICATION_TTL_HOURS = env.NEWSLETTER_VERIFICATION_TOKEN_TTL_HOURS;
+const NEWSLETTER_RESEND_COOLDOWN_MINUTES = env.NEWSLETTER_VERIFICATION_RESEND_COOLDOWN_MINUTES;
 
 function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();

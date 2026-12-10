@@ -16,7 +16,7 @@ vi.mock('../src/services/integrations/cloudflare.service.js', async (importOrigi
   const original = await importOriginal<any>();
   return {
     ...original,
-    getR2Configuration: () => ({ configured: true, bucketName: 'mock-bucket', objectPrefix: 'mock', region: 'auto', endpoint: 'https://mock.invalid', publicBaseUrl: 'https://mock.invalid' }),
+    getR2Configuration: () => ({ configured: true, bucketName: 'mock-bucket', region: 'auto', endpoint: 'https://mock.invalid', publicBaseUrl: 'https://mock.invalid' }),
     buildR2PublicUrl: (key: string) => `https://mock.invalid/${key}`,
     uploadR2Object: async (input: any) => ({ key: input.key, bucket: 'mock-bucket', url: `https://mock.invalid/${input.key}`, contentType: input.contentType, cacheControl: 'none' }),
     deleteR2Objects: async () => undefined,

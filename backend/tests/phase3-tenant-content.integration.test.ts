@@ -15,7 +15,7 @@ vi.mock('../src/services/integrations/cloudflare.service.js', async (importOrigi
   const original = await importOriginal<any>();
   return {
     ...original,
-    getR2Configuration: () => ({ configured: true, bucketName: 'mock-bucket', objectPrefix: 'mock', region: 'auto', endpoint: 'https://mock.invalid', publicBaseUrl: 'https://mock.invalid' }),
+    getR2Configuration: () => ({ configured: true, bucketName: 'mock-bucket', region: 'auto', endpoint: 'https://mock.invalid', publicBaseUrl: 'https://mock.invalid' }),
     buildR2PublicUrl: (key: string) => `https://mock.invalid/${key}`,
     uploadR2Object: async (input: any) => { storage.uploaded.push(input.key); return { key: input.key, bucket: 'mock-bucket', url: `https://mock.invalid/${input.key}`, contentType: input.contentType, cacheControl: 'none' }; },
     deleteR2Objects: async (keys: string[]) => { storage.deleted.push(...keys); },
@@ -87,7 +87,6 @@ const guard = createTestDatabaseGuard();
     process.env.AUTH_MAX_FAILED_ATTEMPTS = '20';
     const { env } = await import('../src/config/environment.js');
     if (env.DB_NAME !== 'invictus_blog_crm_test') throw new Error('Refusing to run against anything but the isolated test database');
-    expect(env.ENABLE_TENANT_LEGACY_ROUTES).toBe(false);
     prefix = env.API_PREFIX;
     ({ sequelize } = await import('../src/config/database.js'));
     models = {

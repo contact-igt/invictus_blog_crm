@@ -40,7 +40,7 @@ A separate login (separate session) has an independent workspace.
 
 ### Tenant routes enabled in Phase 2
 `GET /workspace/context` (capability `workspace:read`) → `{client, tenant_role, platform_role, membership_status, session_id, capabilities[]}`.
-Blogs, media, templates, custom templates, dashboard, newsletters and public routes remain disabled (`ENABLE_TENANT_LEGACY_ROUTES=false`) → 404.
+Blogs, media, templates, custom templates, dashboard, newsletters and public routes were disabled in Phase 2 (historical note; the `ENABLE_TENANT_LEGACY_ROUTES` flag has since been removed).
 
 ## Platform administration (`/platform/*`, platform Super Admin only; tenant roles get `403` + `AUTHZ_DENIED` audit)
 

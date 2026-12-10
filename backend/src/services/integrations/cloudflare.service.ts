@@ -48,14 +48,10 @@ export interface R2Configuration {
   region: string;
   endpoint: string;
   publicBaseUrl: string;
-  objectPrefix: string;
   maxFileSizeMb: number;
   allowedImageTypes: string[];
 }
 
-function cleanPrefix(prefix: string): string {
-  return prefix.trim().replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
-}
 
 function buildDefaultEndpoint(accountId: string): string {
   return accountId ? `https://${accountId}.r2.cloudflarestorage.com` : '';
@@ -81,7 +77,6 @@ export function getR2Configuration(): R2Configuration {
     region: env.R2_REGION,
     endpoint,
     publicBaseUrl: env.R2_PUBLIC_BASE_URL,
-    objectPrefix: cleanPrefix(env.R2_OBJECT_PREFIX),
     maxFileSizeMb: env.R2_MAX_FILE_SIZE_MB,
     allowedImageTypes
   };
