@@ -1,6 +1,8 @@
 
 'use client';
 
+import { useAuth } from '@/components/auth/auth-provider';
+import { canManageNewsletter, canSendNewsletter } from '@/lib/permissions';
 import { useEffect, useState, useMemo } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { PageHeader } from '@/components/ui/page-header';
@@ -27,6 +29,11 @@ interface PublishedBlog {
 }
 
 export default function NewCampaignPage() {
+  const { hasCapability, workspaceContext } = useAuth();
+  const canManage = canManageNewsletter(hasCapability);
+  const canSend = canSendNewsletter(hasCapability);
+  // Brand shown in the preview is the verified workspace's name; the real sender identity is configured per client on the backend.
+  const clientName = workspaceContext?.client.name ?? 'Your organization';
   const router = useRouter();
   const searchParams = useSearchParams();
   const editId = searchParams?.get('edit');
@@ -136,13 +143,7 @@ export default function NewCampaignPage() {
       setTestError(undefined);
       setTestSuccess(false);
       
-      let id = campaignId;
-      if (!id) {
-        // save draft first
-        const campaign = await newsletterService.createCampaign(selectedBlogId, subject, previewText);
-        setCampaignId(campaign.id);
-        id = campaign.id;
-      }
+      const id = await handleSaveDraft();
       
       if (!id) throw new Error('Could not get campaign ID');
       
@@ -164,12 +165,7 @@ export default function NewCampaignPage() {
   const openQueueConfirm = async () => {
     try {
       setError('');
-      let id = campaignId;
-      if (!id) {
-        const campaign = await newsletterService.createCampaign(selectedBlogId, subject, previewText);
-        id = campaign.id;
-        setCampaignId(id);
-      }
+      const id = await handleSaveDraft();
       if (!id) throw new Error('Could not get campaign ID');
       const preview = await newsletterService.getQueuePreview(id);
       setQueuePreview(preview);
@@ -206,6 +202,15 @@ export default function NewCampaignPage() {
     }
   };
 
+  if (!canManage) {
+    return (
+      <div className="space-y-6">
+        <PageHeader title="Create Campaign" description="Configure and preview your newsletter campaign" />
+        <Card className="p-6 text-sm text-slate-600">Your role cannot create or edit newsletter campaigns. Ask a Client Admin or Editor.</Card>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 pb-20">
       <PageHeader title={editId ? "Edit Campaign" : "Create Campaign"} description="Configure and preview your newsletter campaign" />
@@ -237,7 +242,7 @@ export default function NewCampaignPage() {
                   <option value="">Select a published blog...</option>
                   {blogs.map((blog) => (
                     <option key={blog.id} value={blog.id}>
-                      {blog.title} (v{blog.published_version?.versionNumber || 1})
+                      {blog.title}
                     </option>
                   ))}
                 </select>
@@ -300,12 +305,16 @@ export default function NewCampaignPage() {
             <Button onClick={handleSaveDraftClick} variant="outline" disabled={!isValid || saving}>
               Save Draft
             </Button>
-            <Button onClick={() => setShowTestModal(true)} variant="outline" disabled={!isValid || saving}>
-              Send Test Email
-            </Button>
-            <Button onClick={() => void openQueueConfirm()} disabled={!canQueue || saving}>
-              Queue Campaign
-            </Button>
+            {canSend && (
+              <Button onClick={() => setShowTestModal(true)} variant="outline" disabled={!isValid || saving}>
+                Send Test Email
+              </Button>
+            )}
+            {canSend && (
+              <Button onClick={() => void openQueueConfirm()} disabled={!canQueue || saving}>
+                Queue Campaign
+              </Button>
+            )}
           </div>
         </div>
 
@@ -316,7 +325,7 @@ export default function NewCampaignPage() {
             <div className="bg-white border-b px-4 py-3 flex flex-col gap-1 text-sm">
               <div className="flex text-slate-600">
                 <span className="w-16 font-semibold">From:</span>
-                <span className="font-medium text-slate-900">Pixel Eye &lt;newsletter@pixeleye.com&gt;</span>
+                <span className="font-medium text-slate-900">{clientName} (shared sending mailbox)</span>
               </div>
               <div className="flex text-slate-600">
                 <span className="w-16 font-semibold">To:</span>
@@ -336,7 +345,7 @@ export default function NewCampaignPage() {
                   )}
                   
                   <div className="text-center pb-4 border-b">
-                    <h1 className="text-xl font-bold tracking-widest uppercase text-slate-800">Pixel Eye</h1>
+                    <h1 className="text-xl font-bold tracking-widest uppercase text-slate-800">{clientName}</h1>
                   </div>
 
                   {selectedBlog ? (
@@ -365,7 +374,7 @@ export default function NewCampaignPage() {
                 </div>
                 
                 <div className="mt-auto bg-slate-50 p-6 text-center text-xs text-slate-500 border-t">
-                  <p>You are receiving this email because you subscribed to updates from Pixel Eye.</p>
+                  <p>You are receiving this email because you subscribed to updates from {clientName}.</p>
                   <p className="mt-2"><span className="underline cursor-pointer text-blue-600">Unsubscribe</span> from these emails.</p>
                 </div>
               </div>
@@ -397,7 +406,7 @@ export default function NewCampaignPage() {
         <div className="space-y-4">
           <div className="p-3 bg-slate-50 border rounded-lg text-sm text-slate-600 space-y-1">
             <p><span className="font-semibold">Subject:</span> {subject}</p>
-            <p><span className="font-semibold">Blog:</span> {selectedBlog?.title} (v{selectedBlog?.published_version?.versionNumber || 1})</p>
+            <p><span className="font-semibold">Blog:</span> {selectedBlog?.title}</p>
             <p className="text-amber-700 mt-2 text-xs">Note: This is a test email and will not affect subscriber counts or campaign status.</p>
           </div>
           

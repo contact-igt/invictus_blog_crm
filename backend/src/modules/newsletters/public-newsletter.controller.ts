@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
 import { sendSuccess } from '../../utils/api-response.js';
+import { publicClientId } from '../../middlewares/public-client.js';
 import {
   subscribeEmailWithEmailDelivery,
   verifyEmailAddress,
@@ -29,7 +30,7 @@ export function createPublicNewsletterController() {
     async subscribe(request: Request, response: Response, next: NextFunction) {
       try {
         const payload = subscribePayloadSchema.parse(request.body);
-        const result = await subscribeEmailWithEmailDelivery({
+        const result = await subscribeEmailWithEmailDelivery(publicClientId(request), {
           email: payload.email,
           source: payload.source || 'website',
           consent: payload.consent,
@@ -46,7 +47,7 @@ export function createPublicNewsletterController() {
     async verify(request: Request, response: Response, next: NextFunction) {
       try {
         const payload = verifyPayloadSchema.parse(request.body);
-        const result = await verifyEmailAddress(payload.token);
+        const result = await verifyEmailAddress(publicClientId(request), payload.token);
 
         return sendSuccess(response, result.message, { success: result.success, email: result.email });
       } catch (error) {
@@ -57,7 +58,7 @@ export function createPublicNewsletterController() {
     async unsubscribe(request: Request, response: Response, next: NextFunction) {
       try {
         const payload = unsubscribePayloadSchema.parse(request.body);
-        const result = await unsubscribeEmailAddress(payload.token);
+        const result = await unsubscribeEmailAddress(publicClientId(request), payload.token);
 
         return sendSuccess(response, result.message, { success: result.success });
       } catch (error) {
@@ -68,7 +69,7 @@ export function createPublicNewsletterController() {
     async confirmResubscription(request: Request, response: Response, next: NextFunction) {
       try {
         const payload = verifyPayloadSchema.parse(request.body);
-        const result = await confirmSubscriberResubscription(payload.token);
+        const result = await confirmSubscriberResubscription(publicClientId(request), payload.token);
         return sendSuccess(response, result.message, { success: result.success, email: result.email });
       } catch (error) { next(error); }
     }

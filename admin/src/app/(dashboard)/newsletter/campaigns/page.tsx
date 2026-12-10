@@ -1,11 +1,12 @@
 'use client';
 
-'use client';
-
+import { useAuth } from '@/components/auth/auth-provider';
+import { canManageNewsletter, canSendNewsletter } from '@/lib/permissions';
 import { useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { PageHeader } from '@/components/ui/page-header';
 import { Card } from '@/components/ui/card';
+import { SenderSetupNotice } from '@/components/branding/sender-setup-notice';
 import { Button } from '@/components/ui/button';
 import { StatusBadge } from '@/components/ui/status-badge';
 import { Pagination } from '@/components/ui/pagination';
@@ -29,6 +30,9 @@ interface Campaign {
 }
 
 export default function CampaignsPage() {
+  const { hasCapability } = useAuth();
+  const canManage = canManageNewsletter(hasCapability);
+  const canSend = canSendNewsletter(hasCapability);
   const router = useRouter();
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [stats, setStats] = useState<CampaignStatsResponse | null>(null);
@@ -109,7 +113,9 @@ export default function CampaignsPage() {
         showToast({ type: 'success', message: 'Campaign deleted.' });
       }
       void loadData();
-      closeActionModal();
+      setActionType(null);
+      setSelectedCampaign(null);
+      setModalError(undefined);
     } catch (err) {
       setModalError(getSafeApiErrorMessage(err));
       await loadData();
@@ -126,11 +132,14 @@ export default function CampaignsPage() {
 
   return (
     <div className="space-y-6">
+      <SenderSetupNotice />
       <div className="flex items-center justify-between flex-wrap gap-4">
         <PageHeader title="Newsletter Campaigns" description="Create and send email updates from Published Blog articles." />
-        <Button onClick={() => router.push('/newsletter/campaigns/new')}>
-          Create Campaign
-        </Button>
+        {canManage && (
+          <Button onClick={() => router.push('/newsletter/campaigns/new')}>
+            Create Campaign
+          </Button>
+        )}
       </div>
 
       {error && (
@@ -211,7 +220,7 @@ export default function CampaignsPage() {
       ) : campaigns.length === 0 ? (
         <Card className="p-12 text-center">
           <p className="text-gray-600 mb-4">{status ? 'No campaigns match the selected filters.' : 'No newsletter campaigns yet.'}</p>
-          {!status && (
+          {!status && canManage && (
             <Button onClick={() => router.push('/newsletter/campaigns/new')}>
               Create your first campaign
             </Button>
@@ -272,31 +281,31 @@ export default function CampaignsPage() {
                       
                       {campaign.status === 'draft' && (
                         <>
-                          <Button variant="ghost" size="sm" onClick={() => router.push(`/newsletter/campaigns/new?edit=${campaign.id}`)}>
+                          {canManage && <Button variant="ghost" size="sm" onClick={() => router.push(`/newsletter/campaigns/new?edit=${campaign.id}`)}>
                             Edit
-                          </Button>
-                          <Button variant="ghost" size="sm" className="text-blue-600" disabled={actionId === campaign.id || isModalLoading} onClick={() => handleActionClick('queue', campaign)}>
+                          </Button>}
+                          {canSend && <Button variant="ghost" size="sm" className="text-blue-600" disabled={actionId === campaign.id || isModalLoading} onClick={() => handleActionClick('queue', campaign)}>
                             Queue
-                          </Button>
-                          <Button variant="ghost" size="sm" className="text-red-600" disabled={actionId === campaign.id || isModalLoading} onClick={() => handleActionClick('delete', campaign)}>Delete</Button>
+                          </Button>}
+                          {canManage && <Button variant="ghost" size="sm" className="text-red-600" disabled={actionId === campaign.id || isModalLoading} onClick={() => handleActionClick('delete', campaign)}>Delete</Button>}
                         </>
                       )}
 
-                      {['queued', 'sending'].includes(campaign.status) && (
+                      {canSend && ['queued', 'sending'].includes(campaign.status) && (
                         <Button variant="ghost" size="sm" disabled={actionId === campaign.id || isModalLoading} onClick={() => handleActionClick('pause', campaign)}>{actionId === campaign.id ? 'Pausing…' : 'Pause'}</Button>
                       )}
-                      {campaign.status === 'queued' && <Button variant="ghost" size="sm" className="text-red-600" disabled={actionId === campaign.id || isModalLoading} onClick={() => handleActionClick('cancel', campaign)}>Cancel</Button>}
-                      {campaign.status === 'paused' && <>
+                      {canSend && campaign.status === 'queued' && <Button variant="ghost" size="sm" className="text-red-600" disabled={actionId === campaign.id || isModalLoading} onClick={() => handleActionClick('cancel', campaign)}>Cancel</Button>}
+                      {canSend && campaign.status === 'paused' && <>
                         <Button variant="ghost" size="sm" disabled={actionId === campaign.id || isModalLoading} onClick={() => handleActionClick('resume', campaign)}>{actionId === campaign.id ? 'Resuming…' : 'Resume'}</Button>
                         <Button variant="ghost" size="sm" className="text-red-600" disabled={actionId === campaign.id || isModalLoading} onClick={() => handleActionClick('cancel', campaign)}>Cancel</Button>
                       </>}
 
-                      {(campaign.status === 'failed' || campaign.status === 'partially_failed') && (
+                      {canSend && (campaign.status === 'failed' || campaign.status === 'partially_failed') && (
                         <Button variant="ghost" size="sm" className="text-blue-600" disabled={actionId === campaign.id || isModalLoading} onClick={() => handleActionClick('retry', campaign)}>
                           Retry
                         </Button>
                       )}
-                      {['completed', 'partially_failed', 'failed', 'cancelled'].includes(campaign.status) && (
+                      {canManage && ['completed', 'partially_failed', 'failed', 'cancelled'].includes(campaign.status) && (
                         <Button variant="ghost" size="sm" className="text-red-600" disabled={actionId === campaign.id || isModalLoading} onClick={() => handleActionClick('delete', campaign)}>Delete</Button>
                       )}
                     </div>

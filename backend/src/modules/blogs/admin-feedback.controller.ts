@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { sendSuccess } from '../../utils/api-response.js';
 import { getFeedbackSummary } from './feedback.service.js';
 import { Blog } from './blog.model.js';
+import { tenantActor } from '../admin/tenant/tenant-actor.js';
 import { ApiError } from '../../utils/api-error.js';
 import { z } from 'zod';
 
@@ -20,10 +21,12 @@ export function createAdminFeedbackController() {
           throw new ApiError(400, 'Invalid blog ID');
         }
 
+        const { clientId } = tenantActor(request);
         const query = summaryQuerySchema.parse(request.query);
 
         // Verify blog exists and user can access it
-        const blog = await Blog.findByPk(blogId, {
+        const blog = await Blog.findOne({
+          where: { id: blogId, clientId },
           attributes: ['id', 'currentPublishedVersionId']
         });
 
@@ -47,7 +50,7 @@ export function createAdminFeedbackController() {
 
         // Get summary for specific version or all versions
         if (query.version) {
-          const allVersionSummaries = await getFeedbackSummary(blogId, query.version);
+          const allVersionSummaries = await getFeedbackSummary(clientId, blogId, query.version);
           if (allVersionSummaries.length === 0) {
             return sendSuccess(response, 'Feedback summary', {
               blog_id: blogId,
@@ -73,7 +76,7 @@ export function createAdminFeedbackController() {
         }
 
         // Get all version summaries for this blog
-        const allVersionSummaries = await getFeedbackSummary(blogId);
+        const allVersionSummaries = await getFeedbackSummary(clientId, blogId);
 
         // Find the published version summary if it exists
         const publishedSummary = allVersionSummaries.find(

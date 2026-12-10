@@ -19,6 +19,10 @@ export const changePasswordSchema = z.object({
   message: 'New password must be different from the current password'
 });
 
+export const selectWorkspaceSchema = z.object({
+  client_public_id: z.string().uuid()
+}).strict();
+
 export type LoginInput = z.infer<typeof loginSchema>;
 export type RefreshInput = z.infer<typeof refreshSchema>;
 export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;

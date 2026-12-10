@@ -7,6 +7,8 @@ import { reconcileCampaignState } from './newsletter-campaign.service.js';
 import { writeAuthAuditLog } from '../admin/auth/auth-audit.service.js';
 import { generateToken, hashToken, normalizeEmail, requestSubscriberResubscription } from './newsletter-subscription.service.js';
 import { createUnsubscribeToken } from './unsubscribe-token.service.js';
+import { tenantActor } from '../admin/tenant/tenant-actor.js';
+import { getNewsletterTenantConfig, senderMailOptions, tenantLink, type NewsletterTenantConfig } from './newsletter-tenant.service.js';
 import { createMailTransporter, isMailConfigured } from '../../services/integrations/mail.service.js';
 import { generateSmtpDiagnosticEmail, generateVerificationEmail } from './email-templates.js';
 import { logger } from '../../config/logger.js';
@@ -33,7 +35,6 @@ const createSubscriberSchema = z.object({
 
 const NEWSLETTER_VERIFICATION_TTL_HOURS = parseInt(process.env.NEWSLETTER_VERIFICATION_TOKEN_TTL_HOURS || '24', 10);
 const NEWSLETTER_RESEND_COOLDOWN_MINUTES = parseInt(process.env.NEWSLETTER_VERIFICATION_RESEND_COOLDOWN_MINUTES || '5', 10);
-const PUBLIC_WEBSITE_URL = process.env.PUBLIC_WEBSITE_URL || 'https://pixeleye.in';
 type SubscriberListQuery = z.infer<typeof listQuerySchema>;
 type CsvCellValue = string | number | boolean | Date | null | undefined;
 type SubscriberExportRecord = {
@@ -48,16 +49,10 @@ type SubscriberExportRecord = {
   createdAt: string | Date;
 };
 
-function requireAuthenticatedAdmin(request: Request): NonNullable<Request['authenticatedAdmin']> {
-  if (!request.authenticatedAdmin) {
-    throw new ApiError(401, 'Authentication is required');
-  }
+const requireAuthenticatedAdmin = tenantActor;
 
-  return request.authenticatedAdmin;
-}
-
-function buildSubscriberFilters(query: SubscriberListQuery): Record<string, unknown> {
-  const where: Record<string, unknown> = { deletedAt: null };
+function buildSubscriberFilters(query: SubscriberListQuery, clientId: string): Record<string, unknown> {
+  const where: Record<string, unknown> = { clientId, deletedAt: null };
   const search = query.search?.trim();
   const source = query.source?.trim();
 
@@ -123,25 +118,21 @@ function serializeSubscriber(subscriber: any) {
   };
 }
 
-async function sendVerificationEmailToSubscriber(subscriber: any, verificationToken: string): Promise<void> {
+async function sendVerificationEmailToSubscriber(config: NewsletterTenantConfig, subscriber: any, verificationToken: string): Promise<void> {
   if (!isMailConfigured()) {
     logger.warn('SMTP not configured, cannot send verification email');
     throw new ApiError(503, 'Email service is temporarily unavailable');
   }
 
   const email = subscriber.get('email');
-  const verificationUrl = `${PUBLIC_WEBSITE_URL}/newsletter/verify?token=${encodeURIComponent(verificationToken)}`;
-  const emailTemplate = generateVerificationEmail(verificationUrl, email);
+  const verificationUrl = tenantLink(config, '/newsletter/verify', verificationToken);
+  const emailTemplate = generateVerificationEmail(verificationUrl, email, config.brand);
 
   const transporter = createMailTransporter();
 
   try {
-    const fromAddress = process.env.MAIL_FROM_NAME && process.env.MAIL_FROM_NAME !== 'Pixel Eye Hospitals'
-      ? `${process.env.MAIL_FROM_NAME} <${process.env.MAIL_FROM_EMAIL}>`
-      : `Pixel Eye Blog <${process.env.MAIL_FROM_EMAIL}>`;
-
     const result = await transporter.sendMail({
-      from: fromAddress,
+      ...senderMailOptions(config),
       to: email,
       subject: emailTemplate.subject,
       html: emailTemplate.htmlBody,
@@ -163,8 +154,9 @@ export function createAdminSubscriberController() {
     async list(request: Request, response: Response, next: NextFunction) {
       try {
         const query = listQuerySchema.parse(request.query);
+        const { clientId } = tenantActor(request);
 
-        const where = buildSubscriberFilters(query);
+        const where = buildSubscriberFilters(query, clientId);
 
         const sortField =
           query.sort === 'email'
@@ -217,10 +209,11 @@ export function createAdminSubscriberController() {
 
     async stats(request: Request, response: Response, next: NextFunction) {
       try {
-        const total = await NewsletterSubscriber.count();
-        const subscribed = await NewsletterSubscriber.count({ where: { status: 'subscribed' } });
-        const pending = await NewsletterSubscriber.count({ where: { status: 'pending' } });
-        const unsubscribed = await NewsletterSubscriber.count({ where: { status: 'unsubscribed' } });
+        const { clientId } = tenantActor(request);
+        const total = await NewsletterSubscriber.count({ where: { clientId } });
+        const subscribed = await NewsletterSubscriber.count({ where: { clientId, status: 'subscribed' } });
+        const pending = await NewsletterSubscriber.count({ where: { clientId, status: 'pending' } });
+        const unsubscribed = await NewsletterSubscriber.count({ where: { clientId, status: 'unsubscribed' } });
 
         return sendSuccess(response, 'Subscriber stats fetched', {
           total_subscribers: total,
@@ -240,7 +233,9 @@ export function createAdminSubscriberController() {
           throw new ApiError(400, 'Invalid subscriber ID');
         }
 
-        const subscriber = await NewsletterSubscriber.findByPk(subscriberId, {
+        const { clientId } = tenantActor(request);
+        const subscriber = await NewsletterSubscriber.findOne({
+          where: { id: subscriberId, clientId },
           attributes: [
             'id',
             'email',
@@ -271,7 +266,7 @@ export function createAdminSubscriberController() {
       try {
         const query = listQuerySchema.parse(request.query);
         const actor = requireAuthenticatedAdmin(request);
-        const where = buildSubscriberFilters(query);
+        const where = buildSubscriberFilters(query, actor.clientId);
 
         const subscribers = await NewsletterSubscriber.findAll({
           where,
@@ -293,6 +288,7 @@ export function createAdminSubscriberController() {
         await writeAuthAuditLog({
           action: 'SUBSCRIBER_CSV_EXPORTED',
           adminUserId: actor.id,
+          clientId: actor.clientId,
           metadata: {
             subscriber_count: subscribers.length,
             filters: {
@@ -345,12 +341,11 @@ export function createAdminSubscriberController() {
 
     async create(request: Request, response: Response, next: NextFunction) {
       try {
-        const actor = (request as any).authenticatedAdmin;
-        if (!actor) {
-          throw new ApiError(401, 'Authentication is required');
-        }
+        const actor = tenantActor(request);
 
         const payload = createSubscriberSchema.parse(request.body);
+        // Fail closed before any write when the client has no verified sender identity.
+        const config = await getNewsletterTenantConfig(actor.clientId);
         const email = payload.email.trim();
         const normalEmail = normalizeEmail(email);
 
@@ -361,7 +356,7 @@ export function createAdminSubscriberController() {
         // TRANSACTION: Save subscriber record only
         await sequelize.transaction(async (transaction) => {
           const existingSubscriber = await NewsletterSubscriber.findOne({
-            where: { normalizedEmail: normalEmail },
+            where: { clientId: actor.clientId, normalizedEmail: normalEmail },
             transaction
           });
 
@@ -403,6 +398,7 @@ export function createAdminSubscriberController() {
             const expiresAt = new Date(Date.now() + NEWSLETTER_VERIFICATION_TTL_HOURS * 60 * 60 * 1000);
 
             subscriber = await NewsletterSubscriber.create({
+              clientId: actor.clientId,
               email,
               normalizedEmail: normalEmail,
               status: 'pending',
@@ -417,7 +413,7 @@ export function createAdminSubscriberController() {
             // Deterministic function of the subscriber's own ID, so it can only be derived
             // once the row (and its auto-increment ID) exists.
             await subscriber.update({
-              unsubscribeTokenHash: hashToken(createUnsubscribeToken(subscriber.id))
+              unsubscribeTokenHash: hashToken(createUnsubscribeToken(actor.clientId, subscriber.id))
             }, { transaction });
 
             wasNew = true;
@@ -426,7 +422,7 @@ export function createAdminSubscriberController() {
 
         // Send email AFTER transaction commits (outside transaction)
         try {
-          await sendVerificationEmailToSubscriber(subscriber, verificationToken);
+          await sendVerificationEmailToSubscriber(config, subscriber, verificationToken);
 
           // Update verification_sent_at only after email succeeds
           await subscriber.update({
@@ -436,6 +432,7 @@ export function createAdminSubscriberController() {
           await writeAuthAuditLog({
             action: 'NEWSLETTER_SUBSCRIBER_CREATED',
             adminUserId: actor.id,
+          clientId: actor.clientId,
             metadata: {
               subscriber_id: String(subscriber.id),
               email: email,
@@ -454,6 +451,7 @@ export function createAdminSubscriberController() {
           await writeAuthAuditLog({
             action: 'NEWSLETTER_SUBSCRIBER_CREATED',
             adminUserId: actor.id,
+          clientId: actor.clientId,
             metadata: {
               subscriber_id: String(subscriber.id),
               email: email,
@@ -483,10 +481,8 @@ export function createAdminSubscriberController() {
 
     async resendVerification(request: Request, response: Response, next: NextFunction) {
       try {
-        const actor = (request as any).authenticatedAdmin;
-        if (!actor) {
-          throw new ApiError(401, 'Authentication is required');
-        }
+        const actor = tenantActor(request);
+        const config = await getNewsletterTenantConfig(actor.clientId);
 
         const subscriberId = String(request.params.id ?? '').trim();
         if (!subscriberId || !/^\d+$/.test(subscriberId)) {
@@ -498,7 +494,8 @@ export function createAdminSubscriberController() {
 
         // TRANSACTION: Update subscriber token only
         await sequelize.transaction(async (transaction) => {
-          subscriber = await NewsletterSubscriber.findByPk(subscriberId, {
+          subscriber = await NewsletterSubscriber.findOne({
+            where: { id: subscriberId, clientId: actor.clientId },
             transaction,
             lock: transaction.LOCK.UPDATE
           });
@@ -534,7 +531,7 @@ export function createAdminSubscriberController() {
 
         // Send email AFTER transaction commits (outside transaction)
         try {
-          await sendVerificationEmailToSubscriber(subscriber, verificationToken);
+          await sendVerificationEmailToSubscriber(config, subscriber, verificationToken);
 
           // Update verification_sent_at only after email succeeds
           await subscriber.update({
@@ -544,6 +541,7 @@ export function createAdminSubscriberController() {
           await writeAuthAuditLog({
             action: 'NEWSLETTER_SUBSCRIBER_VERIFICATION_RESENT',
             adminUserId: actor.id,
+          clientId: actor.clientId,
             metadata: {
               subscriber_id: subscriberId,
               email: subscriber.get('email'),
@@ -558,6 +556,7 @@ export function createAdminSubscriberController() {
           await writeAuthAuditLog({
             action: 'NEWSLETTER_SUBSCRIBER_VERIFICATION_RESENT',
             adminUserId: actor.id,
+          clientId: actor.clientId,
             metadata: {
               subscriber_id: subscriberId,
               email: subscriber.get('email'),
@@ -582,21 +581,17 @@ export function createAdminSubscriberController() {
 
     async sendResubscription(request: Request, response: Response, next: NextFunction) {
       try {
-        const actor = (request as any).authenticatedAdmin;
-        if (!actor) throw new ApiError(401, 'Authentication is required');
+        const actor = tenantActor(request);
         const subscriberId = String(request.params.id ?? '').trim();
         if (!/^\d+$/.test(subscriberId)) throw new ApiError(400, 'Invalid subscriber ID');
-        const result = await requestSubscriberResubscription(subscriberId, actor.id);
+        const result = await requestSubscriberResubscription(actor.clientId, subscriberId, actor.id);
         return sendSuccess(response, 'Resubscription request sent', { ...serializeSubscriber(result.subscriber), email_sent: result.emailSent });
       } catch (error) { next(error); }
     },
 
     async delete(request: Request, response: Response, next: NextFunction) {
       try {
-        const actor = (request as any).authenticatedAdmin;
-        if (!actor) {
-          throw new ApiError(401, 'Authentication is required');
-        }
+        const actor = tenantActor(request);
 
         const subscriberId = String(request.params.id ?? '').trim();
         if (!subscriberId || !/^\d+$/.test(subscriberId)) {
@@ -607,7 +602,8 @@ export function createAdminSubscriberController() {
 
         let affectedCampaignIds: string[] = [];
         const result = await sequelize.transaction(async (transaction) => {
-          const subscriber = await NewsletterSubscriber.findByPk(subscriberId, {
+          const subscriber = await NewsletterSubscriber.findOne({
+            where: { id: subscriberId, clientId: actor.clientId },
             transaction,
             lock: transaction.LOCK.UPDATE
           });
@@ -617,7 +613,7 @@ export function createAdminSubscriberController() {
           }
 
           const processingCount = await NewsletterDelivery.count({
-            where: { subscriberId, status: 'processing' },
+            where: { clientId: actor.clientId, subscriberId, status: 'processing' },
             transaction
           });
           if (processingCount > 0) {
@@ -625,7 +621,7 @@ export function createAdminSubscriberController() {
           }
 
           const cancellable = await NewsletterDelivery.findAll({
-            where: { subscriberId, status: { [Op.in]: ['pending', 'retry_pending'] } },
+            where: { clientId: actor.clientId, subscriberId, status: { [Op.in]: ['pending', 'retry_pending'] } },
             attributes: ['campaignId'],
             raw: true,
             transaction
@@ -634,12 +630,12 @@ export function createAdminSubscriberController() {
           if (affectedCampaignIds.length > 0) {
             await NewsletterDelivery.update(
               { status: 'cancelled', failureReason: 'Subscriber deleted before delivery' },
-              { where: { subscriberId, status: { [Op.in]: ['pending', 'retry_pending'] } }, transaction }
+              { where: { clientId: actor.clientId, subscriberId, status: { [Op.in]: ['pending', 'retry_pending'] } }, transaction }
             );
           }
 
           const deliveryCount = await NewsletterDelivery.count({
-            where: { subscriberId },
+            where: { clientId: actor.clientId, subscriberId },
             transaction
           });
           if (deliveryCount === 0) {
@@ -648,6 +644,7 @@ export function createAdminSubscriberController() {
             await writeAuthAuditLog({
               action: 'NEWSLETTER_SUBSCRIBER_DELETED',
               adminUserId: actor.id,
+          clientId: actor.clientId,
               metadata: {
                 subscriber_id: subscriberId,
                 email: subscriber.get('email'),
@@ -678,6 +675,7 @@ export function createAdminSubscriberController() {
           await writeAuthAuditLog({
             action: 'NEWSLETTER_SUBSCRIBER_ANONYMIZED',
             adminUserId: actor.id,
+          clientId: actor.clientId,
             metadata: {
               subscriber_id: subscriberId,
               email: subscriber.get('email'),
@@ -701,10 +699,8 @@ export function createAdminSubscriberController() {
 
     async testSmtpEmail(request: Request, response: Response, next: NextFunction) {
       try {
-        const actor = (request as any).authenticatedAdmin;
-        if (!actor) {
-          throw new ApiError(401, 'Authentication is required');
-        }
+        const actor = tenantActor(request);
+        const config = await getNewsletterTenantConfig(actor.clientId);
 
         const payload = z.object({ email: z.string().email() }).parse(request.body);
 
@@ -713,15 +709,11 @@ export function createAdminSubscriberController() {
         }
 
         const transporter = createMailTransporter();
-        const emailTemplate = generateSmtpDiagnosticEmail();
+        const emailTemplate = generateSmtpDiagnosticEmail({ brand: config.brand });
 
         try {
-          const fromAddress = process.env.MAIL_FROM_NAME && process.env.MAIL_FROM_NAME !== 'Pixel Eye Hospitals'
-            ? `${process.env.MAIL_FROM_NAME} <${process.env.MAIL_FROM_EMAIL}>`
-            : `Pixel Eye Blog <${process.env.MAIL_FROM_EMAIL}>`;
-
           const result = await transporter.sendMail({
-            from: fromAddress,
+            ...senderMailOptions(config),
             to: payload.email,
             subject: emailTemplate.subject,
             html: emailTemplate.htmlBody,
@@ -733,6 +725,7 @@ export function createAdminSubscriberController() {
           await writeAuthAuditLog({
             action: 'NEWSLETTER_SUBSCRIBER_CREATED',
             adminUserId: actor.id,
+          clientId: actor.clientId,
             metadata: {
               action_type: 'smtp_test_email',
               test_email: payload.email,

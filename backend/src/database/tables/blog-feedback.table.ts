@@ -12,6 +12,7 @@ export type FeedbackResponse = 'yes' | 'no';
 
 export class BlogFeedback extends Model<InferAttributes<BlogFeedback>, InferCreationAttributes<BlogFeedback>> {
   declare id: CreationOptional<string>;
+  declare clientId: CreationOptional<string>;
   declare blogId: string;
   declare blogVersionId: string;
   declare response: FeedbackResponse;
@@ -33,6 +34,7 @@ export function initializeBlogFeedbackTable(sequelize: Sequelize): typeof BlogFe
   BlogFeedback.init(
     {
       id: { type: DataTypes.BIGINT.UNSIGNED, autoIncrement: true, primaryKey: true },
+      clientId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: false, field: 'client_id' },
       blogId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: false, field: 'blog_id', references: { model: tableNames.BLOGS, key: 'id' }, onDelete: 'CASCADE', onUpdate: 'CASCADE' },
       blogVersionId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: false, field: 'blog_version_id', references: { model: tableNames.BLOG_VERSIONS, key: 'id' }, onDelete: 'CASCADE', onUpdate: 'CASCADE' },
       response: { type: DataTypes.STRING(10), allowNull: false },

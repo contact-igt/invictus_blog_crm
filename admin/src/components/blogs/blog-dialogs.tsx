@@ -44,7 +44,7 @@ export function PreviewDialog({ open, onClose, image, imageAlt, title, excerpt, 
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
           <p className="text-xs font-bold uppercase tracking-wider text-slate-400">SEO Preview Summary</p>
           <p className="mt-2 text-base font-bold text-sky-700">{seoTitle || title || 'Untitled Blog'}</p>
-          <p className="font-mono text-xs font-semibold text-emerald-700">pixeleye.com/blog/{slug || 'your-slug'}</p>
+          <p className="font-mono text-xs font-semibold text-emerald-700">/blog/{slug || 'your-slug'}</p>
           <p className="mt-1 text-xs font-semibold text-slate-500">{seoDescription || excerpt || 'No SEO description provided.'}</p>
         </div>
       </div>

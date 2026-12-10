@@ -8,7 +8,10 @@ import type { MediaAsset } from '@/types/media';
 const replaceMock = vi.hoisted(() => vi.fn());
 const refreshMock = vi.hoisted(() => vi.fn());
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: replaceMock, refresh: refreshMock }) }));
-vi.mock('@/components/auth/auth-provider', () => ({ useAuth: () => ({ admin: { id: '1', name: 'Admin', role: 'editor' } }) }));
+vi.mock('@/components/auth/auth-provider', async () => {
+  const { withCaps } = await import('@/test/auth-caps');
+  return { useAuth: () => withCaps({ admin: { id: '1', name: 'Admin', role: 'editor' } }) };
+});
 
 const media: MediaAsset = { id: '5', purpose: 'hero', alt_text: 'Eye care image', original_file_name: 'hero.jpg', storage_provider: 'cloudflare_r2', original_url: 'https://media.example.com/hero.webp', variants: {}, width: 800, height: 600, file_size: 1000, output_mime_type: 'image/webp', status: 'active', uploaded_by: { id: '1', name: 'Admin' }, created_at: '2026-07-22T00:00:00Z', updated_at: '2026-07-22T00:00:00Z' };
 function jsonResponse(body: unknown, init: ResponseInit = {}) { return new Response(JSON.stringify(body), { status: init.status ?? 200, headers: { 'Content-Type': 'application/json' } }); }

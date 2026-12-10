@@ -19,6 +19,9 @@ export function createAdminAuthRouter(): Router {
   router.post('/logout', optionalAuthenticateAdmin, controller.logout);
   router.get('/me', authenticateAdmin, controller.me);
   router.patch('/change-password', authenticateAdmin, controller.changePassword);
+  router.get('/workspaces', authenticateAdmin, controller.listWorkspaces);
+  router.post('/workspace/select', authenticateAdmin, controller.selectWorkspace);
+  router.delete('/workspace', authenticateAdmin, controller.clearWorkspace);
 
   return router;
 }

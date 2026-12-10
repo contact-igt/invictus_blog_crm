@@ -4,15 +4,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AdminShell } from './admin-shell';
 
 const logoutMock = vi.fn();
-const navigationMock = vi.hoisted(() => ({ pathname: '/dashboard' }));
+const navigationMock = vi.hoisted(() => ({ pathname: '/dashboard', replace: vi.fn(), leave: vi.fn(), platformRole: 'super_admin', role: 'super_admin' }));
 
-vi.mock('next/navigation', () => ({ usePathname: () => navigationMock.pathname }));
+vi.mock('next/navigation', () => ({ usePathname: () => navigationMock.pathname, useRouter: () => ({ replace: navigationMock.replace }) }));
 
 vi.mock('@/components/auth/auth-provider', () => ({
   useAuth: () => ({
     status: 'authenticated',
-    admin: { id: '1', name: 'Super Admin', email: 'admin@example.com', role: 'super_admin' },
-    logout: logoutMock
+    admin: { id: '1', name: 'Super Admin', email: 'admin@example.com', role: navigationMock.role, platformRole: navigationMock.platformRole },
+    logout: logoutMock,
+    hasCapability: () => true,
+    leaveWorkspace: navigationMock.leave,
+    workspaceContext: { client: { public_id: 'c1', name: 'Client One', slug: 'one', status: 'active' }, tenant_role: 'client_admin', capabilities: [] }
   })
 }));
 
@@ -21,6 +24,10 @@ describe('AdminShell', () => {
     cleanup();
     logoutMock.mockReset();
     navigationMock.pathname = '/dashboard';
+    navigationMock.role = 'super_admin';
+    navigationMock.platformRole = 'super_admin';
+    navigationMock.leave.mockReset();
+    navigationMock.replace.mockReset();
   });
 
   it('renders the dashboard shell and available blog navigation safely', () => {
@@ -56,6 +63,25 @@ describe('AdminShell', () => {
     await user.click(screen.getByRole('button', { name: 'User menu' }));
     await user.click(screen.getByRole('menuitem', { name: /Sign out/ }));
     expect(logoutMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['client_admin', 'editor', 'author', 'viewer'])('hides workspace switching for %s', async (role) => {
+    navigationMock.role = role;
+    navigationMock.platformRole = 'viewer';
+    render(<AdminShell><div>Content</div></AdminShell>);
+    await userEvent.setup().click(screen.getByRole('button', { name: 'User menu' }));
+    expect(screen.queryByRole('menuitem', { name: /Switch workspace/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /Sign out/i })).toBeInTheDocument();
+  });
+
+  it('allows a platform Super Admin to switch workspaces', async () => {
+    navigationMock.leave.mockResolvedValue(undefined);
+    render(<AdminShell><div>Content</div></AdminShell>);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'User menu' }));
+    await user.click(screen.getByRole('menuitem', { name: /Switch workspace/i }));
+    expect(navigationMock.leave).toHaveBeenCalledOnce();
+    expect(navigationMock.replace).toHaveBeenCalledWith('/platform');
   });
 });
 

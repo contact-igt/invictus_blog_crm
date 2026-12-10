@@ -1,12 +1,25 @@
 import type { Sequelize } from 'sequelize';
 import { sequelize as defaultSequelize } from '../../config/database.js';
-import { initializeAuthModels, initializeBlogModels, initializeCustomTemplateModels, initializeMediaModels, initializeNewsletterModels } from '../models/index.js';
+import { initializeAuthModels, initializeBlogModels, initializeCustomTemplateModels, initializeMediaModels, initializeNewsletterModels, initializeTenantModels } from '../models/index.js';
 
 const authAssociationsBySequelize = new WeakSet<Sequelize>();
 const mediaAssociationsBySequelize = new WeakSet<Sequelize>();
 const blogAssociationsBySequelize = new WeakSet<Sequelize>();
 const customTemplateAssociationsBySequelize = new WeakSet<Sequelize>();
 const newsletterAssociationsBySequelize = new WeakSet<Sequelize>();
+const tenantAssociationsBySequelize = new WeakSet<Sequelize>();
+
+export function initializeTenantAssociations(sequelize: Sequelize = defaultSequelize) {
+  if (tenantAssociationsBySequelize.has(sequelize)) return { ...initializeTenantModels(sequelize), ...initializeAuthModels(sequelize) };
+  const { AdminUser } = initializeAuthModels(sequelize);
+  const { Client, AdminUserClient, SystemSetting } = initializeTenantModels(sequelize);
+  AdminUser.belongsToMany(Client, { through: AdminUserClient, foreignKey: 'adminUserId', otherKey: 'clientId', as: 'clients', constraints: false });
+  Client.belongsToMany(AdminUser, { through: AdminUserClient, foreignKey: 'clientId', otherKey: 'adminUserId', as: 'members', constraints: false });
+  Client.hasMany(SystemSetting, { foreignKey: 'clientId', as: 'settings', constraints: false });
+  SystemSetting.belongsTo(Client, { foreignKey: 'clientId', as: 'client', constraints: false });
+  tenantAssociationsBySequelize.add(sequelize);
+  return { Client, AdminUserClient, SystemSetting, AdminUser };
+}
 
 export function initializeAuthAssociations(sequelize: Sequelize = defaultSequelize) {
   if (authAssociationsBySequelize.has(sequelize)) {

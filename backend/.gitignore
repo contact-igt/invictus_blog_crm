@@ -7,3 +7,7 @@ coverage/
 .env.*
 !.env.example
 
+
+# Manual browser-testing session (synthetic data only)
+.browser-test-session.lock
+.browser-test-credentials.json

@@ -1,17 +1,11 @@
-const FALLBACK_WEBSITE_URL = 'https://pixeleye.in';
-
-function normalizeWebsiteUrl(value: string | undefined): string {
-  try {
-    const parsed = new URL(value || FALLBACK_WEBSITE_URL);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return FALLBACK_WEBSITE_URL;
-    return parsed.toString().replace(/\/$/, '');
-  } catch {
-    return FALLBACK_WEBSITE_URL;
-  }
+/** Tenant branding. Always supplied by the verified client configuration; there is no platform/Pixel Eye fallback. */
+export interface EmailBrand {
+  name: string;
+  websiteUrl: string;
+  logoUrl: string | null;
+  primaryColour?: string;
+  secondaryColour?: string;
 }
-
-export const EMAIL_PUBLIC_WEBSITE_URL = normalizeWebsiteUrl(process.env.PUBLIC_WEBSITE_URL);
-export const EMAIL_MAIL_FROM_NAME = process.env.MAIL_FROM_NAME || 'Pixel Eye Blog';
 
 export const emailBrand = {
   navy: '#293B77',
@@ -26,11 +20,9 @@ export const emailBrand = {
   white: '#FFFFFF'
 } as const;
 
-export function absoluteWebsiteUrl(path: string): string {
-  return new URL(path, `${EMAIL_PUBLIC_WEBSITE_URL}/`).toString();
+export function absoluteWebsiteUrl(brand: EmailBrand, path: string): string {
+  return new URL(path, `${brand.websiteUrl}/`).toString();
 }
-
-const BRAND_LOGO_URL = absoluteWebsiteUrl('/assets/Footer/brandlogo-white.png');
 
 export function escapeEmailHtml(value: string): string {
   return value
@@ -56,12 +48,21 @@ export function safeEmailHttpUrl(value: string | undefined, fallback?: string): 
   }
 }
 
-export function renderEmailButton(label: string, url: string): string {
+const HEX_COLOUR = /^#[0-9a-f]{6}$/i;
+
+export function emailBrandColours(brand: EmailBrand): { primary: string; secondary: string } {
+  return {
+    primary: HEX_COLOUR.test(brand.primaryColour ?? '') ? (brand.primaryColour as string) : emailBrand.navy,
+    secondary: HEX_COLOUR.test(brand.secondaryColour ?? '') ? (brand.secondaryColour as string) : emailBrand.gold,
+  };
+}
+
+export function renderEmailButton(label: string, url: string, colour: string = emailBrand.blue): string {
   return `
     <table role="presentation" border="0" cellpadding="0" cellspacing="0" style="margin: 0 auto;">
       <tr>
-        <td align="center" bgcolor="${emailBrand.blue}" style="border-radius: 999px;">
-          <a href="${escapeEmailHtml(url)}" style="display: inline-block; min-width: 180px; padding: 15px 28px; border: 1px solid ${emailBrand.blue}; border-radius: 999px; color: ${emailBrand.white}; font-family: 'Bricolage Grotesque', 'Segoe UI', Arial, sans-serif; font-size: 15px; font-weight: 700; line-height: 18px; text-align: center; text-decoration: none;">
+        <td align="center" bgcolor="${colour}" style="border-radius: 999px;">
+          <a href="${escapeEmailHtml(url)}" style="display: inline-block; min-width: 180px; padding: 15px 28px; border: 1px solid ${colour}; border-radius: 999px; color: ${emailBrand.white}; font-family: 'Bricolage Grotesque', 'Segoe UI', Arial, sans-serif; font-size: 15px; font-weight: 700; line-height: 18px; text-align: center; text-decoration: none;">
             ${escapeEmailHtml(label)}
           </a>
         </td>
@@ -83,17 +84,21 @@ export function renderEmailTestBanner(message: string): string {
 }
 
 interface BrandedEmailShellParams {
+  brand: EmailBrand;
   documentTitle: string;
   previewText: string;
   contentHtml: string;
 }
 
 export function renderBrandedEmailShell(params: BrandedEmailShellParams): string {
+  const { primary, secondary } = emailBrandColours(params.brand);
   const title = escapeEmailHtml(params.documentTitle);
   const preview = escapeEmailHtml(params.previewText);
-  const websiteUrl = escapeEmailHtml(EMAIL_PUBLIC_WEBSITE_URL);
-  const logoUrl = escapeEmailHtml(BRAND_LOGO_URL);
-  const fromName = escapeEmailHtml(EMAIL_MAIL_FROM_NAME);
+  const websiteUrl = escapeEmailHtml(params.brand.websiteUrl);
+  const fromName = escapeEmailHtml(params.brand.name);
+  const headerBrand = params.brand.logoUrl
+    ? `<img src="${escapeEmailHtml(params.brand.logoUrl)}" width="220" alt="${fromName}" style="display: block; height: auto; margin: 0 auto; max-width: 220px; width: 220px;">`
+    : `<span style="color: ${emailBrand.white}; font-family: 'Bricolage Grotesque', 'Segoe UI', Arial, sans-serif; font-size: 24px; font-weight: 700; line-height: 30px;">${fromName}</span>`;
 
   return `
 <!doctype html>
@@ -129,23 +134,22 @@ export function renderBrandedEmailShell(params: BrandedEmailShellParams): string
       <td class="email-gutter" align="center" style="padding: 30px 16px;">
         <table role="presentation" class="email-shell" width="600" border="0" cellpadding="0" cellspacing="0" style="background-color: ${emailBrand.white}; border: 1px solid ${emailBrand.border}; border-radius: 18px; max-width: 600px; overflow: hidden; width: 600px;">
           <tr>
-            <td class="email-header" align="center" bgcolor="${emailBrand.navy}" style="background-color: ${emailBrand.navy}; border-radius: 18px 18px 0 0; padding: 28px 34px 24px;">
-              <a href="${websiteUrl}" aria-label="Visit Pixel Eye Hospital">
-                <img src="${logoUrl}" width="220" alt="Pixel Eye Hospital" style="display: block; height: auto; margin: 0 auto; max-width: 220px; width: 220px;">
+            <td class="email-header" align="center" bgcolor="${primary}" style="background-color: ${primary}; border-radius: 18px 18px 0 0; padding: 28px 34px 24px;">
+              <a href="${websiteUrl}" aria-label="Visit ${fromName}">
+                ${headerBrand}
               </a>
             </td>
           </tr>
-          <tr><td bgcolor="${emailBrand.gold}" style="background-color: ${emailBrand.gold}; font-size: 4px; height: 4px; line-height: 4px;">&nbsp;</td></tr>
+          <tr><td bgcolor="${secondary}" style="background-color: ${secondary}; font-size: 4px; height: 4px; line-height: 4px;">&nbsp;</td></tr>
           <tr>
             <td class="email-content" bgcolor="${emailBrand.white}" style="background-color: ${emailBrand.white}; padding: 42px 46px;">
               ${params.contentHtml}
             </td>
           </tr>
           <tr>
-            <td class="email-footer" align="center" bgcolor="${emailBrand.navy}" style="background-color: ${emailBrand.navy}; border-radius: 0 0 18px 18px; padding: 28px 34px;">
+            <td class="email-footer" align="center" bgcolor="${primary}" style="background-color: ${primary}; border-radius: 0 0 18px 18px; padding: 28px 34px;">
               <p style="color: ${emailBrand.white}; font-family: 'Bricolage Grotesque', 'Segoe UI', Arial, sans-serif; font-size: 15px; font-weight: 700; line-height: 22px; margin: 0 0 7px;">${fromName}</p>
-              <p style="color: #DBE6FF; font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; line-height: 19px; margin: 0;">Modern diagnostics, experienced specialists and evidence-based eye care.</p>
-              <p style="font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; line-height: 19px; margin: 12px 0 0;">
+                            <p style="font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; line-height: 19px; margin: 12px 0 0;">
                 <a href="${websiteUrl}" style="color: #DBE6FF; text-decoration: underline;">Visit our website</a>
               </p>
             </td>

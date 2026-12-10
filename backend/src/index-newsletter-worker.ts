@@ -21,6 +21,7 @@ import {
   stopWorkerHeartbeatTimer
 } from './modules/newsletters/newsletter-worker-health.js';
 import { autoPauseActiveCampaignsForSmtp } from './modules/newsletters/newsletter-auto-pause.service.js';
+import { env } from './config/environment.js';
 
 const SHUTDOWN_TIMEOUT_MS = 30_000;
 let heartbeatCreated = false;
@@ -87,6 +88,10 @@ async function shutdown(signal: string, exitCode = 0, fatalError?: Error): Promi
 
 async function start(): Promise<void> {
   try {
+    if (!env.ENABLE_NEWSLETTER_DELIVERY) {
+      logger.warn('Newsletter Worker is disabled by ENABLE_NEWSLETTER_DELIVERY=false');
+      return;
+    }
     logger.info({ workerInstanceId: WORKER_INSTANCE_ID }, 'Newsletter Worker starting');
     initializeNewsletterModels();
     initializeNewsletterAssociations();

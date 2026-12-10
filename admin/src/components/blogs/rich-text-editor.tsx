@@ -15,12 +15,13 @@ function ToolButton({ editor, label, active = false, onClick, children }: { edit
   return <button type="button" aria-label={label} title={label} aria-pressed={active} disabled={!editor.isEditable} onClick={onClick} className={`focus-ring grid h-8 w-8 place-items-center rounded-lg transition-colors ${active ? 'bg-sky-600 text-white' : 'text-slate-600 hover:bg-slate-200 hover:text-slate-950'}`}>{children}</button>;
 }
 
-export function RichTextEditor({ value = emptyDocument, onChange, error }: { value?: TipTapDocument; onChange: (value: TipTapDocument, html: string) => void; error?: string }) {
+export function RichTextEditor({ value = emptyDocument, onChange, error, readOnly = false }: { value?: TipTapDocument; onChange: (value: TipTapDocument, html: string) => void; error?: string; readOnly?: boolean }) {
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkValue, setLinkValue] = useState('https://');
   const [linkError, setLinkError] = useState('');
   const editor = useEditor({
     immediatelyRender: false,
+    editable: !readOnly,
     extensions: [StarterKit.configure({ heading: { levels: [2, 3, 4] }, link: false }), Link.configure({ protocols: ['http', 'https'], openOnClick: false }), Placeholder.configure({ placeholder: 'Start writing your article…' })],
     content: value as JSONContent,
     onUpdate: ({ editor: current }) => onChange(current.getJSON() as TipTapDocument, current.getHTML()),

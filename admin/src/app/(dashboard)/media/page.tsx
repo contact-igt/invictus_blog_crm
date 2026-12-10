@@ -5,6 +5,7 @@ import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState, useTransi
 import { Copy, Eye, ImagePlus, RefreshCcw, Trash2, CheckCircle2, Search, SlidersHorizontal, Pencil } from 'lucide-react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/components/auth/auth-provider';
+import { canPermanentlyDeleteMedia, canTrashMedia, canUploadMedia } from '@/lib/permissions';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -64,24 +65,10 @@ function safeError(error: unknown) {
   return 'Media request failed. Please try again.';
 }
 
-function canUpload(role?: string) {
-  return role === 'super_admin' || role === 'editor' || role === 'author';
-}
-
 function createUploadClientId(): string {
   const random = new Uint32Array(1);
   crypto.getRandomValues(random);
   return `${Date.now()}${String(random[0] % 1_000_000).padStart(6, '0')}`;
-}
-
-function canMoveToTrash(asset: MediaAsset, adminId?: string, role?: string) {
-  if (role === 'super_admin' || role === 'editor') return true;
-  if (role === 'author') return String(asset.uploaded_by?.id ?? '') === String(adminId ?? '');
-  return false;
-}
-
-function canPermanentDelete(role?: string) {
-  return role === 'super_admin' || role === 'editor';
 }
 
 function currentTab(searchParams: URLSearchParams): MediaTab {
@@ -100,7 +87,7 @@ function paramsFromSearch(searchParams: URLSearchParams, tab: MediaTab): MediaLi
 }
 
 export default function MediaPage() {
-  const { admin } = useAuth();
+  const { admin, hasCapability } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -270,7 +257,7 @@ export default function MediaPage() {
         title="Media Library"
         description="Upload clinical images, manage alt metadata, preview asset variants, and handle asset retentions."
         action={
-          canUpload(admin?.role) && tab === 'active' ? (
+          canUploadMedia(hasCapability) && tab === 'active' ? (
             <Button variant="primary" size="md" onClick={() => setUploadOpen(true)}>
               <ImagePlus size={16} />
               <span>Upload Image</span>
@@ -373,7 +360,7 @@ export default function MediaPage() {
               : 'Upload an image or adjust your filters.'
           }
           action={
-            tab === 'active' && canUpload(admin?.role) && !searchText
+            tab === 'active' && canUploadMedia(hasCapability) && !searchText
               ? {
                   label: 'Upload Image',
                   onClick: () => setUploadOpen(true),
@@ -392,9 +379,9 @@ export default function MediaPage() {
               asset={asset}
               tab={tab}
               busy={busyId === asset.id}
-              canEdit={canUpload(admin?.role)}
-              canTrash={canMoveToTrash(asset, admin?.id, admin?.role)}
-              canPermanent={canPermanentDelete(admin?.role)}
+              canEdit={canUploadMedia(hasCapability)}
+              canTrash={canTrashMedia(hasCapability, admin?.role, asset, admin?.id)}
+              canPermanent={canPermanentlyDeleteMedia(hasCapability)}
               onPreview={() => setPreview(asset)}
               onEdit={() => setEditAsset(asset)}
               onTrash={() => setPendingAction({ kind: 'trash', asset })}
@@ -433,9 +420,9 @@ export default function MediaPage() {
         <PreviewModal
           asset={preview}
           onClose={() => setPreview(null)}
-          onTrash={tab === 'active' && canMoveToTrash(preview, admin?.id, admin?.role) ? () => setPendingAction({ kind: 'trash', asset: preview }) : undefined}
-          onRestore={tab === 'trash' && canMoveToTrash(preview, admin?.id, admin?.role) ? () => setPendingAction({ kind: 'restore', asset: preview }) : undefined}
-          onPermanent={tab === 'trash' && canPermanentDelete(admin?.role) ? () => setPendingAction({ kind: 'permanent', asset: preview }) : undefined}
+          onTrash={tab === 'active' && canTrashMedia(hasCapability, admin?.role, preview, admin?.id) ? () => setPendingAction({ kind: 'trash', asset: preview }) : undefined}
+          onRestore={tab === 'trash' && canTrashMedia(hasCapability, admin?.role, preview, admin?.id) ? () => setPendingAction({ kind: 'restore', asset: preview }) : undefined}
+          onPermanent={tab === 'trash' && canPermanentlyDeleteMedia(hasCapability) ? () => setPendingAction({ kind: 'permanent', asset: preview }) : undefined}
         />
       )}
 
@@ -678,7 +665,7 @@ function UploadModal({ onClose, onUploaded }: { onClose(): void; onUploaded(asse
       form.set('file', file);
       form.set('purpose', purpose);
       clientIdRef.current ??= createUploadClientId();
-      form.set('client_id', clientIdRef.current);
+      form.set('upload_idempotency_key', clientIdRef.current);
       if (altText.trim()) form.set('alt_text', altText.trim());
       const uploaded = await uploadMediaAsset(form);
       setFile(null);

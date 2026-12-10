@@ -3,6 +3,7 @@ import { Op, QueryTypes } from 'sequelize';
 import { authenticateDatabase, sequelize } from '../config/database.js';
 import { env } from '../config/environment.js';
 import { logger } from '../config/logger.js';
+import { ApiError } from '../utils/api-error.js';
 import { NewsletterDelivery } from '../modules/newsletters/newsletter-delivery.model.js';
 import { NewsletterSubscriber } from '../modules/newsletters/newsletter-subscriber.model.js';
 import { NewsletterCampaign } from '../modules/newsletters/newsletter-campaign.model.js';
@@ -11,6 +12,7 @@ import { BlogVersion } from '../modules/blogs/blog-version.model.js';
 import { MediaAsset } from '../modules/media/media.model.js';
 import { classifySmtpError, createMailTransporter, isMailConfigured, verifyMailConnection } from '../services/integrations/mail.service.js';
 import { generateCampaignEmail } from '../modules/newsletters/email-templates.js';
+import { getNewsletterTenantConfig, NewsletterConfigError, senderMailOptions, tenantBlogUrl, tenantLink } from '../modules/newsletters/newsletter-tenant.service.js';
 import { createUnsubscribeToken } from '../modules/newsletters/unsubscribe-token.service.js';
 import { reconcileCampaignState, reconcileActiveCampaignsSweep } from '../modules/newsletters/newsletter-campaign.service.js';
 import { ELIGIBLE_EMAIL_REGEXP } from '../modules/newsletters/newsletter-eligibility.js';
@@ -71,6 +73,7 @@ export function setFatalRuntimeErrorHandler(handler: (error: Error) => void): vo
 
 interface ClaimedDelivery {
   id: string;
+  client_id: string;
   campaign_id: string;
   subscriber_id: string;
   attempt_count: number;
@@ -101,7 +104,9 @@ async function cancelIneligibleDeliveries(): Promise<string[]> {
         AND c.status IN ('queued', 'sending')
         AND c.deleted_at IS NULL
         AND NOT (
-          s.status = 'subscribed'
+          d.client_id = c.client_id
+          AND d.client_id = s.client_id
+          AND s.status = 'subscribed'
           AND s.deleted_at IS NULL
           AND s.email REGEXP :emailRegexp
           AND s.normalized_email REGEXP :emailRegexp
@@ -137,7 +142,7 @@ async function claimDeliveries(): Promise<ClaimedDelivery[]> {
   const staleThreshold = new Date(Date.now() - STALE_DELIVERY_MINUTES * 60 * 1000);
   return sequelize.transaction(async (t) => {
     const deliveries = await sequelize.query<ClaimedDelivery>(
-      `SELECT d.id, d.campaign_id, d.subscriber_id, d.attempt_count, d.next_attempt_at,
+      `SELECT d.id, d.client_id, d.campaign_id, d.subscriber_id, d.attempt_count, d.next_attempt_at,
               d.processing_started_at, d.provider_message_id
          FROM newsletter_deliveries d
          JOIN newsletter_subscribers s ON s.id = d.subscriber_id
@@ -147,13 +152,15 @@ async function claimDeliveries(): Promise<ClaimedDelivery[]> {
           OR (d.status = 'processing' AND d.processing_started_at < :staleThreshold
               AND (d.last_error_code IS NULL OR d.last_error_code <> 'DELIVERY_FINALIZATION_UNCERTAIN'))
         )
+          AND s.client_id = d.client_id
           AND s.status = 'subscribed'
           AND s.deleted_at IS NULL
           AND s.email REGEXP :emailRegexp
           AND s.normalized_email REGEXP :emailRegexp
           AND LOWER(TRIM(s.email)) = s.normalized_email
           AND LOWER(s.email) NOT LIKE 'deleted-subscriber-%'
-          AND d.campaign_id IN (SELECT id FROM newsletter_campaigns WHERE status IN ('queued', 'sending') AND deleted_at IS NULL)
+          AND d.campaign_id IN (SELECT id FROM newsletter_campaigns WHERE client_id = d.client_id AND status IN ('queued', 'sending') AND deleted_at IS NULL)
+          AND EXISTS (SELECT 1 FROM clients cl WHERE cl.id = d.client_id AND cl.status = 'active')
         ORDER BY d.created_at ASC
         LIMIT :batchSize
         FOR UPDATE`,
@@ -178,7 +185,9 @@ async function claimDeliveries(): Promise<ClaimedDelivery[]> {
 }
 
 function stableMessageId(delivery: ClaimedDelivery): string {
-  return delivery.provider_message_id || `<newsletter-${delivery.campaign_id}-${delivery.id}@${new URL(env.PUBLIC_WEBSITE_URL).hostname}>`;
+  // Message-ID domain is the shared sending mailbox's domain (platform-owned SMTP), never a tenant or Pixel Eye host.
+  const domain = env.MAIL_FROM_EMAIL.split('@')[1] || 'newsletter.invalid';
+  return delivery.provider_message_id || `<newsletter-${delivery.client_id}-${delivery.campaign_id}-${delivery.id}@${domain}>`;
 }
 
 function classifyError(error: unknown): { code: string; message: string } {
@@ -192,12 +201,14 @@ function classifyError(error: unknown): { code: string; message: string } {
 async function sendDelivery(delivery: ClaimedDelivery): Promise<DeliveryOutcome> {
   const messageId = stableMessageId(delivery);
   try {
-    const subscriber = await NewsletterSubscriber.findByPk(delivery.subscriber_id);
+    const config = await getNewsletterTenantConfig(delivery.client_id);
+    const subscriber = await NewsletterSubscriber.findOne({ where: { id: delivery.subscriber_id, clientId: delivery.client_id } });
     if (!subscriber) return { outcome: 'cancelled', reason: 'Subscriber no longer exists' };
     const subscriberData = subscriber.get({ plain: true }) as any;
     if (subscriberData.deletedAt || subscriberData.status !== 'subscribed') return { outcome: 'cancelled', reason: 'Subscriber is no longer eligible' };
 
-    const campaign = await NewsletterCampaign.findByPk(delivery.campaign_id, {
+    const campaign = await NewsletterCampaign.findOne({
+      where: { id: delivery.campaign_id, clientId: delivery.client_id },
       include: [
         { model: Blog, as: 'blog', attributes: ['id', 'slug'] },
         { model: BlogVersion, as: 'blogVersion', include: [{ model: MediaAsset, as: 'featuredMedia' }] }
@@ -209,27 +220,35 @@ async function sendDelivery(delivery: ClaimedDelivery): Promise<DeliveryOutcome>
     const blogVersionData = campaignData.blogVersion;
     const blogSlug = campaignData.blog?.slug || '';
     const emailTemplate = generateCampaignEmail({
+      brand: config.brand,
       campaignSubject: campaignData.subject,
       previewText: campaignData.previewText,
       blogTitle: blogVersionData?.title || '',
       blogExcerpt: blogVersionData?.excerpt || '',
       blogSlug,
-      blogUrl: `${env.PUBLIC_WEBSITE_URL}/blog/${encodeURIComponent(blogSlug)}`,
+      blogUrl: tenantBlogUrl(config, blogSlug),
       featuredImageUrl: blogVersionData?.featuredMedia?.originalUrl || undefined,
-      unsubscribeUrl: `${env.PUBLIC_WEBSITE_URL}/newsletter/unsubscribe?token=${encodeURIComponent(createUnsubscribeToken(subscriberData.id))}`,
+      unsubscribeUrl: tenantLink(config, '/newsletter/unsubscribe', createUnsubscribeToken(delivery.client_id, subscriberData.id)),
       isTest: false
     });
     const result = await createMailTransporter().sendMail({
-      from: env.MAIL_FROM_EMAIL,
+      ...senderMailOptions(config),
       to: subscriberData.email,
       subject: emailTemplate.subject,
       html: emailTemplate.htmlBody,
       text: emailTemplate.textBody,
       messageId,
-      headers: { 'X-Pixel-Eye-Delivery-ID': String(delivery.id) }
+      headers: { 'X-Newsletter-Delivery-ID': String(delivery.id) }
     });
     return { outcome: 'sent', providerMessageId: result.messageId || messageId };
   } catch (error) {
+    if (error instanceof NewsletterConfigError) {
+      logger.warn({ deliveryId: delivery.id, clientId: delivery.client_id, missing: error.missing }, 'Delivery blocked: client newsletter sender configuration is incomplete');
+      return { outcome: 'failed', error: 'Client newsletter sender configuration is incomplete', errorCode: 'NEWSLETTER_SENDER_NOT_CONFIGURED' };
+    }
+    if (error instanceof ApiError && (error.data as any)?.code === 'CLIENT_NOT_FOUND') {
+      return { outcome: 'failed', error: 'Client is not active', errorCode: 'CLIENT_NOT_ACTIVE' };
+    }
     const smtpFailure = classifySmtpError(error);
     if (smtpFailure.status === 'auth_failed' || /ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ESOCKET/.test(smtpFailure.code)) {
       smtpReady = false;
@@ -266,7 +285,7 @@ async function sendDelivery(delivery: ClaimedDelivery): Promise<DeliveryOutcome>
 async function processDeliveryBatch(deliveries: ClaimedDelivery[]): Promise<void> {
   await Promise.allSettled(deliveries.map(async (delivery) => {
     const messageId = stableMessageId(delivery);
-    await NewsletterDelivery.update({ providerMessageId: messageId }, { where: { id: delivery.id } });
+    await NewsletterDelivery.update({ providerMessageId: messageId }, { where: { id: delivery.id, clientId: delivery.client_id } });
     const result = await sendDelivery({ ...delivery, provider_message_id: messageId });
     if (result.outcome === 'sent') {
       try {
@@ -282,7 +301,7 @@ async function processDeliveryBatch(deliveries: ClaimedDelivery[]): Promise<void
             lastErrorMessage: null,
             failureReason: null
           },
-          { where: { id: delivery.id } }
+          { where: { id: delivery.id, clientId: delivery.client_id } }
         );
         if (affected === 0) {
           // SMTP already accepted the message — there is no way to "un-send"
@@ -307,7 +326,7 @@ async function processDeliveryBatch(deliveries: ClaimedDelivery[]): Promise<void
               nextAttemptAt: null,
               failedAt: null
             },
-            { where: { id: delivery.id } }
+            { where: { id: delivery.id, clientId: delivery.client_id } }
           );
           uncertainAffected = affectedCount;
         } catch (updateError) {
@@ -332,7 +351,7 @@ async function processDeliveryBatch(deliveries: ClaimedDelivery[]): Promise<void
           lastErrorCode: null,
           lastErrorMessage: null
         },
-        { where: { id: delivery.id } }
+        { where: { id: delivery.id, clientId: delivery.client_id } }
       );
       if (affected === 0) logger.warn({ deliveryId: delivery.id }, 'Cancelled-outcome update matched zero rows');
       return;
@@ -351,7 +370,7 @@ async function processDeliveryBatch(deliveries: ClaimedDelivery[]): Promise<void
           failureReason: result.error,
           processingStartedAt: null
         },
-        { where: { id: delivery.id } }
+        { where: { id: delivery.id, clientId: delivery.client_id } }
       );
       if (affected === 0) logger.warn({ deliveryId: delivery.id }, 'Failed-outcome update matched zero rows');
     } else {
@@ -367,7 +386,7 @@ async function processDeliveryBatch(deliveries: ClaimedDelivery[]): Promise<void
           failureReason: result.error,
           processingStartedAt: null
         },
-        { where: { id: delivery.id } }
+        { where: { id: delivery.id, clientId: delivery.client_id } }
       );
       if (affected === 0) logger.warn({ deliveryId: delivery.id }, 'Retry-pending-outcome update matched zero rows');
     }
@@ -406,7 +425,7 @@ async function runReconciliationSweep(): Promise<void> {
 
 async function processDeliveries(): Promise<number> {
   if (!isMailConfigured()) throw Object.assign(new Error('SMTP is not configured'), { code: 'SMTP_NOT_CONFIGURED' });
-  const cancelledCampaigns = await cancelIneligibleDeliveries();
+  const cancelledCampaigns = await cancelIneligibleDeliveries(); // also cancels cross-tenant (client mismatch) rows
   await reconcileAffectedCampaigns(cancelledCampaigns);
   let deliveries: ClaimedDelivery[];
   try {

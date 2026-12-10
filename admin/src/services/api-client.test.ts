@@ -22,6 +22,9 @@ describe('api client', () => {
     expect(buildApiUrl('/health/ready', 'http://localhost:5000/api/v1')).toBe(
       'http://localhost:5000/api/v1/health/ready'
     );
+    expect(buildApiUrl('/api/v1/health/ready', 'http://localhost:5000/api/v1/')).toBe(
+      'http://localhost:5000/api/v1/health/ready'
+    );
     expect(() => buildApiUrl('/health', 'not-a-url')).toThrow('The backend API URL is invalid');
   });
 

@@ -5,7 +5,10 @@ import { CustomTemplatesPanel } from './custom-templates-panel';
 import type { CustomTemplateSummary } from '@/types/custom-templates';
 
 const useAuthMock = vi.fn();
-vi.mock('@/components/auth/auth-provider', () => ({ useAuth: () => useAuthMock() }));
+vi.mock('@/components/auth/auth-provider', async () => {
+  const { withCaps } = await import('@/test/auth-caps');
+  return { useAuth: () => withCaps(useAuthMock()) };
+});
 
 function response(data: unknown) { return new Response(JSON.stringify({ success: true, data }), { status: 200, headers: { 'Content-Type': 'application/json' } }); }
 

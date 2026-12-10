@@ -65,19 +65,23 @@ const environmentSchema = z.object({
   APP_VERSION: z.string().default('0.1.0'),
   DB_HOST: z.string().min(1).default('127.0.0.1'),
   DB_PORT: z.coerce.number().int().min(1).max(65_535).default(3306),
-  DB_NAME: z.string().min(1).default('pixel_eye_blog_db'),
-  DB_USER: z.string().min(1).default('pixel_eye_blog'),
+  // There must never be a Pixel Eye fallback here. A developer must explicitly
+  // configure the isolated Invictus database before connecting.
+  DB_NAME: z.string().min(1),
+  DB_USER: z.string().min(1),
   DB_PASSWORD: z.string().default(''),
   DB_LOGGING: booleanString,
   ADMIN_FRONTEND_URL: z.string().url().default('http://localhost:3000'),
-  PUBLIC_WEBSITE_URL: z.string().url().default('https://pixeleye.in'),
+  PUBLIC_WEBSITE_URL: z.string().url().default('http://localhost:3000'),
   CORS_ORIGINS: z.string().default('http://localhost:3000'),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(900_000),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),
-  JWT_ACCESS_SECRET: z.string().min(32).default('local-development-jwt-secret-change-me-32'),
+  JWT_ACCESS_SECRET: z.string().min(32),
   JWT_ACCESS_EXPIRES_IN: z.string().regex(/^\d+[smhd]$/).default('15m'),
-  JWT_ISSUER: z.string().min(1).default('pixel-eye-blog-backend'),
-  JWT_AUDIENCE: z.string().min(1).default('pixel-eye-blog-admin'),
+  JWT_ISSUER: z.string().min(1).default('invictus-blog-crm-api'),
+  JWT_AUDIENCE: z.string().min(1).default('invictus-blog-crm-admin'),
+  // Name of the HttpOnly refresh cookie. Override it (with a different API port/host) to run an isolated instance beside another.
+  REFRESH_COOKIE_NAME: z.string().regex(/^[A-Za-z0-9_]{3,64}$/).default('pe_refresh_token'),
   REFRESH_TOKEN_EXPIRES_IN_DAYS: z.coerce.number().int().positive().max(90).default(30),
   AUTH_MAX_FAILED_ATTEMPTS: z.coerce.number().int().positive().max(20).default(5),
   AUTH_LOCK_MINUTES: z.coerce.number().int().positive().max(1440).default(15),
@@ -88,11 +92,11 @@ const environmentSchema = z.object({
   CLOUDFLARE_ACCOUNT_ID: z.string().default(''),
   R2_ACCESS_KEY_ID: z.string().default(''),
   R2_SECRET_ACCESS_KEY: z.string().default(''),
-  R2_BUCKET_NAME: z.string().default('pixel-eye-blog-media'),
+  R2_BUCKET_NAME: z.string().default(''),
   R2_REGION: z.string().default('auto'),
   R2_ENDPOINT: z.string().url().or(z.literal('')).default(''),
   R2_PUBLIC_BASE_URL: z.string().url().or(z.literal('')).default(''),
-  R2_OBJECT_PREFIX: z.string().default('pixel-eye-blog'),
+  R2_OBJECT_PREFIX: z.string().default('invictus-blog-crm'),
   R2_MAX_FILE_SIZE_MB: z.coerce.number().positive().max(25).default(5),
   R2_ALLOWED_IMAGE_TYPES: z.string().default('image/jpeg,image/png,image/webp,image/avif'),
   EMAIL_SERVICE: z.string().default(''),
@@ -104,7 +108,7 @@ const environmentSchema = z.object({
   SMTP_CONNECTION_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).default(10_000),
   SMTP_GREETING_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).default(10_000),
   SMTP_SOCKET_TIMEOUT_MS: z.coerce.number().int().positive().max(300_000).default(20_000),
-  MAIL_FROM_NAME: z.string().default('Pixel Eye Hospitals'),
+  MAIL_FROM_NAME: z.string().default('Invictus Blog CRM'),
   MAIL_FROM_EMAIL: z.union([z.literal(''), z.string().email()]).default(''),
   FEEDBACK_VISITOR_HASH_SECRET: z.string().default('default-feedback-secret-change-in-prod'),
   // A local-dev-only default so unconfigured dev/test environments still
@@ -127,6 +131,10 @@ const environmentSchema = z.object({
   NEWSLETTER_RATE_LIMIT_PAUSE_SECONDS: z.coerce.number().int().positive().max(86_400).default(300),
   NEWSLETTER_MAX_ATTEMPTS: z.coerce.number().int().positive().max(10).default(3),
   NEWSLETTER_RETRY_BASE_DELAY_SECONDS: z.coerce.number().int().positive().max(3600).default(60),
+  // Phase 1 deliberately leaves tenant data routes and delivery workers off.
+  ENABLE_TENANT_LEGACY_ROUTES: booleanString,
+  ENABLE_NEWSLETTER_DELIVERY: booleanString,
+  ENABLE_MEDIA_DESTRUCTIVE_JOBS: booleanString,
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info')
 });
 
@@ -199,6 +207,10 @@ export function validateEnvironment(input: NodeJS.ProcessEnv): Environment {
         `Invalid production environment configuration: NEWSLETTER_HASH_SECRET must be at least ${NEWSLETTER_HASH_SECRET_MIN_LENGTH} characters`
       );
     }
+  }
+
+  if (result.data.R2_BUCKET_NAME && !result.data.CLOUDFLARE_ACCOUNT_ID) {
+    throw new Error('Invalid environment configuration: R2_BUCKET_NAME requires explicit Invictus R2 credentials');
   }
 
   return {

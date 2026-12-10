@@ -9,23 +9,20 @@
 const fs = require('fs');
 const path = require('path');
 
-const envPath = path.join(__dirname, '../.env');
+const envPath = path.join(__dirname, '../.env.local');
 
 const environments = {
   local: {
-    NODE_ENV: 'development',
     NEXT_PUBLIC_ENV: 'local',
-    NEXT_PUBLIC_APP_NAME: 'Pixel Eye Blog Admin - Local',
+    NEXT_PUBLIC_APP_NAME: 'Invictus Blog CRM - Local',
   },
   dev: {
-    NODE_ENV: 'development',
     NEXT_PUBLIC_ENV: 'dev',
-    NEXT_PUBLIC_APP_NAME: 'Pixel Eye Blog Admin - Dev',
+    NEXT_PUBLIC_APP_NAME: 'Invictus Blog CRM - Dev',
   },
   production: {
-    NODE_ENV: 'production',
     NEXT_PUBLIC_ENV: 'production',
-    NEXT_PUBLIC_APP_NAME: 'Pixel Eye Blog Admin',
+    NEXT_PUBLIC_APP_NAME: 'Invictus Blog CRM',
   },
 };
 
@@ -40,12 +37,12 @@ if (!envName || !environments[envName]) {
 const selectedEnv = environments[envName];
 
 // Read current .env
-let envContent = fs.readFileSync(envPath, 'utf8');
+let envContent = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
 
 // Replace environment variables
 Object.entries(selectedEnv).forEach(([key, value]) => {
   const regex = new RegExp(`^${key}=.*$`, 'm');
-  envContent = envContent.replace(regex, `${key}=${value}`);
+  envContent = regex.test(envContent) ? envContent.replace(regex, `${key}=${value}`) : `${envContent.trimEnd()}\n${key}=${value}\n`;
 });
 
 // Write back
@@ -53,6 +50,5 @@ fs.writeFileSync(envPath, envContent, 'utf8');
 
 console.log(`✅ Switched to ${envName.toUpperCase()} environment`);
 console.log(`   NEXT_PUBLIC_ENV: ${selectedEnv.NEXT_PUBLIC_ENV}`);
-console.log(`   NODE_ENV: ${selectedEnv.NODE_ENV}`);
 console.log(`   App Name: ${selectedEnv.NEXT_PUBLIC_APP_NAME}`);
-console.log(`   API URL: Uses NEXT_PUBLIC_${envName.toUpperCase()}_API_URL from .env`);
+console.log(`   Configure the selected NEXT_PUBLIC_*_API_URL in .env.local or .env`);

@@ -8,88 +8,10 @@ import { NewsletterCampaign, type CampaignStatus } from './newsletter-campaign.m
 
 import { NewsletterDelivery, type DeliveryStatus } from './newsletter-delivery.model.js';
 
-export interface CreateCampaignRequest {
-  blog_id: string;
-  subject: string;
-  preview_text?: string;
-  created_by: string;
-}
-
-export interface CampaignDetail {
-  id: string;
-  blog_id: string;
-  blog_version_id: string;
-  subject: string;
-  preview_text: string | null;
-  status: string;
-  total_recipients: number;
-  queued_count: number;
-  sent_count: number;
-  failed_count: number;
-  cancelled_count: number;
-  paused_at: string | null;
-  paused_by: string | null;
-  pause_reason_code: string | null;
-  pause_reason_message: string | null;
-  auto_paused: boolean;
-  resume_at: string | null;
-  created_by: string | null;
-  queued_at: string | null;
-  started_at: string | null;
-  completed_at: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export async function createCampaign(
-  request: CreateCampaignRequest,
-  transaction?: Transaction
-): Promise<CampaignDetail> {
-  return sequelize.transaction({ transaction }, async (t) => {
-    // Verify blog exists and is published
-    const blog = await Blog.findByPk(request.blog_id, {
-      include: [{ model: BlogVersion, as: 'currentPublishedVersion' }],
-      transaction: t
-    });
-
-    if (!blog || blog.get('status') !== 'published') {
-      throw new ApiError(404, 'Blog not found or not published');
-    }
-
-    const blogPlain = blog.get?.({ plain: true }) || blog;
-    const publishedVersionData = (blogPlain as any).currentPublishedVersion;
-    if (!publishedVersionData) {
-      throw new ApiError(422, 'No published version found for this blog');
-    }
-
-    // Create campaign in draft status
-    const campaign = await NewsletterCampaign.create({
-      blogId: request.blog_id,
-      blogVersionId: String(publishedVersionData.id),
-      subject: request.subject,
-      previewText: request.preview_text || null,
-      status: 'draft',
-      createdBy: request.created_by
-    }, { transaction: t });
-
-    return serializeCampaign(campaign);
-  });
-}
-
-export async function getCampaign(
-  campaignId: string,
-  transaction?: Transaction
-): Promise<CampaignDetail> {
-  const campaign = await NewsletterCampaign.findByPk(campaignId, {
-    transaction
-  });
-
-  if (!campaign) {
-    throw new ApiError(404, 'Campaign not found');
-  }
-
-  return serializeCampaign(campaign);
-}
+/*
+ * Campaign creation and lookup live in admin-campaign.controller.ts where every query is scoped to the authenticated workspace.
+ * The unscoped createCampaign/getCampaign helpers that used to live here were unused and are intentionally gone.
+ */
 
 export interface ReconcileCampaignStateOptions {
   /** Join an existing transaction instead of opening a new one. */
@@ -310,35 +232,6 @@ export async function reconcileActiveCampaignsSweep(batchSize: number): Promise<
     }
   }
   return { reconciled, failed };
-}
-
-function serializeCampaign(campaign: any): CampaignDetail {
-  const data = typeof campaign.get === 'function' ? campaign.get({ plain: true }) : campaign;
-  return {
-    id: String(data.id),
-    blog_id: String(data.blogId),
-    blog_version_id: String(data.blogVersionId),
-    subject: data.subject,
-    preview_text: data.previewText || null,
-    status: data.status,
-    total_recipients: data.totalRecipients || 0,
-    queued_count: data.queuedCount || 0,
-    sent_count: data.sentCount || 0,
-    failed_count: data.failedCount || 0,
-    cancelled_count: data.cancelledCount || 0,
-    paused_at: data.pausedAt ? new Date(data.pausedAt).toISOString() : null,
-    paused_by: data.pausedBy ? String(data.pausedBy) : null,
-    pause_reason_code: data.pauseReasonCode ?? null,
-    pause_reason_message: data.pauseReasonMessage ?? null,
-    auto_paused: Boolean(data.autoPaused),
-    resume_at: data.resumeAt ? new Date(data.resumeAt).toISOString() : null,
-    created_by: data.createdBy ? String(data.createdBy) : null,
-    queued_at: data.queuedAt ? new Date(data.queuedAt).toISOString() : null,
-    started_at: data.startedAt ? new Date(data.startedAt).toISOString() : null,
-    completed_at: data.completedAt ? new Date(data.completedAt).toISOString() : null,
-    created_at: new Date(data.createdAt).toISOString(),
-    updated_at: new Date(data.updatedAt).toISOString()
-  };
 }
 
 export { NewsletterCampaign };

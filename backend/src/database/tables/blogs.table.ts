@@ -12,6 +12,7 @@ export type BlogStatus = 'draft' | 'published' | 'unpublished' | 'trashed';
 
 export class Blog extends Model<InferAttributes<Blog>, InferCreationAttributes<Blog>> {
   declare id: CreationOptional<string>;
+  declare clientId: CreationOptional<string>;
   declare slug: string;
   declare status: CreationOptional<BlogStatus>;
   declare statusBeforeTrash: BlogStatus | null;
@@ -43,7 +44,8 @@ export function initializeBlogTable(sequelize: Sequelize): typeof Blog {
   Blog.init(
     {
       id: { type: DataTypes.BIGINT.UNSIGNED, autoIncrement: true, primaryKey: true },
-      slug: { type: DataTypes.STRING(191), allowNull: false, unique: true },
+      clientId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: false, field: 'client_id' },
+      slug: { type: DataTypes.STRING(191), allowNull: false },
       status: { type: DataTypes.STRING(40), allowNull: false, defaultValue: 'draft' },
       statusBeforeTrash: { type: DataTypes.STRING(40), allowNull: true, field: 'status_before_trash' },
       authorId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: true, field: 'author_id', references: { model: tableNames.ADMIN_USERS, key: 'id' }, onDelete: 'SET NULL', onUpdate: 'CASCADE' },
@@ -68,7 +70,7 @@ export function initializeBlogTable(sequelize: Sequelize): typeof Blog {
       underscored: true,
       timestamps: true,
       indexes: [
-        { name: 'idx_blogs_slug', fields: ['slug'], unique: true },
+        { name: 'ux_blogs_client_slug', fields: ['client_id', 'slug'], unique: true },
         { name: 'idx_blogs_status', fields: ['status'] },
         { name: 'idx_blogs_author_id', fields: ['author_id'] },
         { name: 'idx_blogs_featured_media_id', fields: ['featured_media_id'] },

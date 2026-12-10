@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ campaignFindByPk: vi.fn(), deliveryCount: vi.fn(), reconcile: vi.fn(), audit: vi.fn(), readHealth: vi.fn(), transaction: vi.fn() }));
-vi.mock('../src/modules/newsletters/newsletter-campaign.model.js', () => ({ NewsletterCampaign: { findByPk: mocks.campaignFindByPk, findAndCountAll: vi.fn(), count: vi.fn(), create: vi.fn() } }));
+vi.mock('../src/modules/newsletters/newsletter-campaign.model.js', () => ({ NewsletterCampaign: { findByPk: mocks.campaignFindByPk, findOne: mocks.campaignFindByPk, findAndCountAll: vi.fn(), count: vi.fn(), create: vi.fn() } }));
 vi.mock('../src/modules/newsletters/newsletter-delivery.model.js', () => ({ NewsletterDelivery: { count: mocks.deliveryCount, findAll: vi.fn(), update: vi.fn(), bulkCreate: vi.fn() } }));
 vi.mock('../src/modules/newsletters/newsletter-subscriber.model.js', () => ({ NewsletterSubscriber: { findAll: vi.fn() } }));
 vi.mock('../src/modules/blogs/blog.model.js', () => ({ Blog: class Blog {} }));
@@ -14,6 +14,8 @@ vi.mock('../src/config/database.js', () => ({ sequelize: { transaction: mocks.tr
 vi.mock('../src/modules/newsletters/newsletter-audit.service.js', () => ({ writeNewsletterAuditSafely: mocks.audit }));
 vi.mock('../src/modules/newsletters/newsletter-eligibility.js', () => ({ eligibleSubscriberWhere: {}, isEligibleSubscriber: vi.fn() }));
 vi.mock('../src/modules/newsletters/newsletter-worker-health.js', () => ({ readWorkerHealth: mocks.readHealth }));
+
+vi.mock('../src/modules/newsletters/newsletter-tenant.service.js', () => ({ getNewsletterTenantConfig: vi.fn(async () => ({ clientId: '7', brand: { name: 'Tenant', websiteUrl: 'https://tenant.example', logoUrl: null } })), senderMailOptions: () => ({ from: { name: 'Tenant', address: 'news@example.com' } }), tenantLink: (_c: unknown, path: string, token: string) => 'https://tenant.example' + path + '?token=' + token, tenantBlogUrl: () => 'https://tenant.example/blog/x' }));
 
 import { createAdminCampaignController } from '../src/modules/newsletters/admin-campaign.controller.js';
 
@@ -35,7 +37,7 @@ describe('Campaign pause/resume/delete actions', () => {
     const row = campaign(status);
     mocks.campaignFindByPk.mockResolvedValue(row);
     const next = vi.fn();
-    await createAdminCampaignController().pause({ params: { id: '8' }, body: {}, authenticatedAdmin: { id: '1' } } as any, response(), next);
+    await createAdminCampaignController().pause({ params: { id: '8' }, body: {}, authenticatedAdmin: { id: '1' }, tenantContext: { clientId: '7', clientPublicId: 'pub-7', tenantRole: 'editor' } } as any, response(), next);
     expect(next).not.toHaveBeenCalled();
     expect(row.update).toHaveBeenCalledWith(expect.objectContaining({ status: 'paused', autoPaused: false }), expect.anything());
   });
@@ -44,23 +46,23 @@ describe('Campaign pause/resume/delete actions', () => {
     mocks.campaignFindByPk.mockResolvedValue(row);
     mocks.deliveryCount.mockResolvedValueOnce(2).mockResolvedValueOnce(0);
     const next = vi.fn();
-    await createAdminCampaignController().resume({ params: { id: '8' }, body: {}, authenticatedAdmin: { id: '1' } } as any, response(), next);
+    await createAdminCampaignController().resume({ params: { id: '8' }, body: {}, authenticatedAdmin: { id: '1' }, tenantContext: { clientId: '7', clientPublicId: 'pub-7', tenantRole: 'editor' } } as any, response(), next);
     expect(next).not.toHaveBeenCalled();
     expect(row.update).toHaveBeenCalledWith(expect.objectContaining({ status: 'queued', pausedAt: null }), expect.anything());
   });
   it('hard-deletes a draft with no deliveries', async () => {
     const row = campaign('draft'); mocks.campaignFindByPk.mockResolvedValue(row); mocks.deliveryCount.mockResolvedValue(0);
-    await createAdminCampaignController().delete({ params: { id: '8' }, body: {}, authenticatedAdmin: { id: '1' } } as any, response(), vi.fn());
+    await createAdminCampaignController().delete({ params: { id: '8' }, body: {}, authenticatedAdmin: { id: '1' }, tenantContext: { clientId: '7', clientPublicId: 'pub-7', tenantRole: 'editor' } } as any, response(), vi.fn());
     expect(row.destroy).toHaveBeenCalled();
   });
   it('rejects active Campaign deletion', async () => {
     mocks.campaignFindByPk.mockResolvedValue(campaign('queued')); const next = vi.fn();
-    await createAdminCampaignController().delete({ params: { id: '8' }, body: {}, authenticatedAdmin: { id: '1' } } as any, response(), next);
+    await createAdminCampaignController().delete({ params: { id: '8' }, body: {}, authenticatedAdmin: { id: '1' }, tenantContext: { clientId: '7', clientPublicId: 'pub-7', tenantRole: 'editor' } } as any, response(), next);
     expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 409 }));
   });
   it('soft-deletes a terminal Campaign and preserves deliveries', async () => {
     const row = campaign('completed'); mocks.campaignFindByPk.mockResolvedValue(row);
-    await createAdminCampaignController().delete({ params: { id: '8' }, body: {}, authenticatedAdmin: { id: '1' } } as any, response(), vi.fn());
+    await createAdminCampaignController().delete({ params: { id: '8' }, body: {}, authenticatedAdmin: { id: '1' }, tenantContext: { clientId: '7', clientPublicId: 'pub-7', tenantRole: 'editor' } } as any, response(), vi.fn());
     expect(row.update).toHaveBeenCalledWith(expect.objectContaining({ deletedAt: expect.any(Date), deletedBy: '1' }), expect.anything());
     expect(mocks.deliveryCount).not.toHaveBeenCalled();
   });

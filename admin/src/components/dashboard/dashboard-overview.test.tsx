@@ -2,6 +2,11 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DashboardOverview } from './dashboard-overview';
 
+vi.mock('@/components/auth/auth-provider', async () => {
+  const { withCaps } = await import('@/test/auth-caps');
+  return { useAuth: () => withCaps({ admin: { id: '1', name: 'Admin', role: 'editor' } }, { platform: true }) };
+});
+
 const mockStats = {
   blogs: { total: 10, published: 7, draft: 2, trashed: 1 },
   media: { total_active: 25, tracked_storage_bytes: 5242880, tracked_storage_formatted: '5.0 MB', missing_alt_text_count: 3, trashed_count: 2 },

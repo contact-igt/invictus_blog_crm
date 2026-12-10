@@ -1,14 +1,15 @@
 'use client';
 
 import { use, useEffect, useState } from 'react';
+import { PublicBrandFrame } from '@/components/branding/public-brand-frame';
 import { getPublicBlogBySlug } from '@/services/public-blog.service';
 import { TemplatePreviewRenderer } from '@/components/blogs/templates/template-preview-renderer';
 import { FeedbackWidget } from '@/components/blogs/public/feedback-widget';
 import { NewsletterCard } from '@/components/blogs/public/newsletter-card';
 import type { BlogDetail } from '@/types/blog';
 
-export default function PublicBlogPage({ params }: { params: Promise<{ slug: string }> }) {
-  const { slug } = use(params);
+export default function PublicBlogPage({ params }: { params: Promise<{ clientPublicId: string; slug: string }> }) {
+  const { clientPublicId, slug } = use(params);
   const [blog, setBlog] = useState<BlogDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -18,7 +19,7 @@ export default function PublicBlogPage({ params }: { params: Promise<{ slug: str
       try {
         setLoading(true);
         setError(null);
-        const data = await getPublicBlogBySlug(slug);
+        const data = await getPublicBlogBySlug(clientPublicId, slug);
         setBlog(data);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to load blog');
@@ -29,7 +30,7 @@ export default function PublicBlogPage({ params }: { params: Promise<{ slug: str
     }
 
     fetchBlog();
-  }, [slug]);
+  }, [clientPublicId, slug]);
 
   if (loading) {
     return (
@@ -66,6 +67,7 @@ export default function PublicBlogPage({ params }: { params: Promise<{ slug: str
   const templateVersion = publishedVersion.template_version || 1;
 
   return (
+    <PublicBrandFrame clientPublicId={clientPublicId}>
     <article className="max-w-3xl mx-auto">
       <TemplatePreviewRenderer
         templateKey={templateKey}
@@ -82,12 +84,13 @@ export default function PublicBlogPage({ params }: { params: Promise<{ slug: str
       />
 
       <div className="mt-12 pt-8 border-t border-gray-200">
-        <FeedbackWidget slug={slug} />
+        <FeedbackWidget clientPublicId={clientPublicId} slug={slug} />
       </div>
 
       <div className="mt-8">
-        <NewsletterCard slug={slug} />
+        <NewsletterCard clientPublicId={clientPublicId} slug={slug} />
       </div>
     </article>
+    </PublicBrandFrame>
   );
 }

@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { sendSuccess } from '../../utils/api-response.js';
-import { ApiError } from '../../utils/api-error.js';
+import { tenantActor } from '../admin/tenant/tenant-actor.js';
 import { createMediaService, type MediaService } from './media.service.js';
 import { writeAuthAuditLog } from '../admin/auth/auth-audit.service.js';
 import { mediaUploadBodySchema, mediaUpdateBodySchema } from './media.validation.js';
@@ -10,13 +10,7 @@ function disablePrivateResponseCaching(response: Response): void {
   response.setHeader('Cache-Control', 'private, no-store, max-age=0');
 }
 
-function currentActor(request: Request) {
-  if (!request.authenticatedAdmin) throw new ApiError(401, 'Authentication is required');
-  return {
-    id: request.authenticatedAdmin.id,
-    role: request.authenticatedAdmin.role
-  };
-}
+const currentActor = tenantActor;
 
 export function createMediaController(
   service: MediaService = createMediaService(),
@@ -25,9 +19,9 @@ export function createMediaController(
   return {
     async list(request: Request, response: Response, next: NextFunction) {
       try {
-        if (!request.authenticatedAdmin) throw new ApiError(401, 'Authentication is required');
+        const actor = currentActor(request);
         disablePrivateResponseCaching(response);
-        const result = await service.listMediaAssets(request.query);
+        const result = await service.listMediaAssets(request.query, actor.clientId);
         return sendSuccess(response, 'Media assets fetched', result);
       } catch (error) {
         next(error);
@@ -36,9 +30,9 @@ export function createMediaController(
 
     async trashList(request: Request, response: Response, next: NextFunction) {
       try {
-        if (!request.authenticatedAdmin) throw new ApiError(401, 'Authentication is required');
+        const actor = currentActor(request);
         disablePrivateResponseCaching(response);
-        const result = await service.listTrashedMediaAssets(request.query);
+        const result = await service.listTrashedMediaAssets(request.query, actor.clientId);
         return sendSuccess(response, 'Media trash fetched', result);
       } catch (error) {
         next(error);
@@ -47,9 +41,9 @@ export function createMediaController(
 
     async detail(request: Request, response: Response, next: NextFunction) {
       try {
-        if (!request.authenticatedAdmin) throw new ApiError(401, 'Authentication is required');
+        const actor = currentActor(request);
         disablePrivateResponseCaching(response);
-        const asset = await service.getMediaAsset(String(request.params.id ?? ''));
+        const asset = await service.getMediaAsset(String(request.params.id ?? ''), actor.clientId);
         return sendSuccess(response, 'Media asset fetched', asset);
       } catch (error) {
         next(error);
@@ -58,16 +52,18 @@ export function createMediaController(
 
     async upload(request: Request, response: Response, next: NextFunction) {
       try {
-        if (!request.authenticatedAdmin) throw new ApiError(401, 'Authentication is required');
+        const actor = currentActor(request);
         disablePrivateResponseCaching(response);
         const body = mediaUploadBodySchema.parse(request.body);
         const asset = await service.uploadMediaAsset({
           file: request.file,
-          body: { ...body, uploaded_by: request.authenticatedAdmin.id }
+          body: { ...body, uploaded_by: actor.id },
+          client: { id: actor.clientId, publicId: actor.clientPublicId }
         });
         await auditWriter({
           action: 'MEDIA_ASSET_UPLOADED',
-          adminUserId: request.authenticatedAdmin.id,
+          adminUserId: actor.id,
+          clientId: actor.clientId,
           requestId: request.requestId,
           ip: request.ip,
           userAgent: request.header('user-agent') ?? undefined,
@@ -92,6 +88,7 @@ export function createMediaController(
         await writeAuthAuditLog({
           action: 'MEDIA_ASSET_UPDATED',
           adminUserId: actor.id,
+          clientId: actor.clientId,
           requestId: request.requestId,
           ip: request.ip,
           userAgent: request.header('user-agent') ?? undefined,
@@ -110,6 +107,7 @@ export function createMediaController(
         await writeAuthAuditLog({
           action: 'MEDIA_MOVED_TO_TRASH',
           adminUserId: actor.id,
+          clientId: actor.clientId,
           requestId: request.requestId,
           ip: request.ip,
           userAgent: request.header('user-agent') ?? undefined,
@@ -132,6 +130,7 @@ export function createMediaController(
         await writeAuthAuditLog({
           action: 'MEDIA_RESTORED',
           adminUserId: actor.id,
+          clientId: actor.clientId,
           requestId: request.requestId,
           ip: request.ip,
           userAgent: request.header('user-agent') ?? undefined,
@@ -150,6 +149,7 @@ export function createMediaController(
         await writeAuthAuditLog({
           action: 'MEDIA_PERMANENT_DELETE_STARTED',
           adminUserId: actor.id,
+          clientId: actor.clientId,
           requestId: request.requestId,
           ip: request.ip,
           userAgent: request.header('user-agent') ?? undefined,
@@ -159,6 +159,7 @@ export function createMediaController(
         await writeAuthAuditLog({
           action: 'MEDIA_PERMANENTLY_DELETED',
           adminUserId: actor.id,
+          clientId: actor.clientId,
           requestId: request.requestId,
           ip: request.ip,
           userAgent: request.header('user-agent') ?? undefined,
@@ -170,10 +171,11 @@ export function createMediaController(
         });
         return sendSuccess(response, 'Media asset permanently deleted', result);
       } catch (error) {
-        if (request.authenticatedAdmin) {
+        if (request.authenticatedAdmin && request.tenantContext) {
           await writeAuthAuditLog({
             action: 'MEDIA_PERMANENT_DELETE_FAILED',
             adminUserId: request.authenticatedAdmin.id,
+            clientId: request.tenantContext.clientId,
             requestId: request.requestId,
             ip: request.ip,
             userAgent: request.header('user-agent') ?? undefined,

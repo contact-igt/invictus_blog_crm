@@ -12,6 +12,7 @@ export type CustomTemplateStatus = 'draft' | 'active' | 'archived';
 
 export class CustomTemplate extends Model<InferAttributes<CustomTemplate>, InferCreationAttributes<CustomTemplate>> {
   declare id: CreationOptional<string>;
+  declare clientId: CreationOptional<string>;
   declare name: string;
   declare description: string | null;
   declare status: CreationOptional<CustomTemplateStatus>;
@@ -43,6 +44,7 @@ export function initializeCustomTemplateTable(sequelize: Sequelize): typeof Cust
   CustomTemplate.init(
     {
       id: { type: DataTypes.BIGINT.UNSIGNED, autoIncrement: true, primaryKey: true },
+      clientId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: false, field: 'client_id' },
       name: { type: DataTypes.STRING(191), allowNull: false },
       description: { type: DataTypes.TEXT, allowNull: true },
       status: { type: DataTypes.STRING(40), allowNull: false, defaultValue: 'draft' },
@@ -68,6 +70,7 @@ export function initializeCustomTemplateTable(sequelize: Sequelize): typeof Cust
       underscored: true,
       timestamps: true,
       indexes: [
+        { name: 'ux_custom_templates_client_name', fields: ['client_id', 'name'], unique: true },
         { name: 'idx_custom_templates_status', fields: ['status'] },
         { name: 'idx_custom_templates_owner_id', fields: ['owner_id'] },
         { name: 'idx_custom_templates_name', fields: ['name'] },

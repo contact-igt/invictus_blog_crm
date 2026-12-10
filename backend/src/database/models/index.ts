@@ -2,6 +2,8 @@ import type { Sequelize } from 'sequelize';
 import { sequelize as defaultSequelize } from '../../config/database.js';
 import { AdminSession, initializeAdminSessionTable } from '../tables/admin-sessions.table.js';
 import { AdminUser, initializeAdminUserTable } from '../tables/admin-users.table.js';
+import { AdminUserClient, initializeAdminUserClientTable } from '../tables/admin-user-clients.table.js';
+import { Client, initializeClientTable } from '../tables/clients.table.js';
 import { AuditLog, initializeAuditLogTable } from '../tables/audit-logs.table.js';
 import { BlogFeedback, initializeBlogFeedbackTable } from '../tables/blog-feedback.table.js';
 import { BlogVersion, initializeBlogVersionTable } from '../tables/blog-versions.table.js';
@@ -13,12 +15,14 @@ import { NewsletterCampaign, initializeNewsletterCampaignTable } from '../tables
 import { NewsletterDelivery, initializeNewsletterDeliveryTable } from '../tables/newsletter-delivery.table.js';
 import { NewsletterSubscriber, initializeNewsletterSubscriberTable } from '../tables/newsletter-subscriber.table.js';
 import { NewsletterWorkerHeartbeat, initializeNewsletterWorkerHeartbeatTable } from '../tables/newsletter-worker-heartbeat.table.js';
+import { SystemSetting, initializeSystemSettingTable } from '../tables/system-settings.table.js';
 
 export interface AuthModels {
   AdminUser: typeof AdminUser;
   AdminSession: typeof AdminSession;
   AuditLog: typeof AuditLog;
 }
+export interface TenantModels { Client: typeof Client; AdminUserClient: typeof AdminUserClient; SystemSetting: typeof SystemSetting; }
 
 export interface MediaModels {
   MediaAsset: typeof MediaAsset;
@@ -47,6 +51,17 @@ const initializedMediaSequelizeInstances = new WeakSet<Sequelize>();
 const initializedBlogSequelizeInstances = new WeakSet<Sequelize>();
 const initializedCustomTemplateSequelizeInstances = new WeakSet<Sequelize>();
 const initializedNewsletterSequelizeInstances = new WeakSet<Sequelize>();
+const initializedTenantSequelizeInstances = new WeakSet<Sequelize>();
+
+export function initializeTenantModels(sequelize: Sequelize = defaultSequelize): TenantModels {
+  if (!initializedTenantSequelizeInstances.has(sequelize)) {
+    initializeClientTable(sequelize);
+    initializeAdminUserClientTable(sequelize);
+    initializeSystemSettingTable(sequelize);
+    initializedTenantSequelizeInstances.add(sequelize);
+  }
+  return { Client: sequelize.models.Client as typeof Client, AdminUserClient: sequelize.models.AdminUserClient as typeof AdminUserClient, SystemSetting: sequelize.models.SystemSetting as typeof SystemSetting };
+}
 
 export function initializeAuthModels(sequelize: Sequelize = defaultSequelize): AuthModels {
   if (!initializedAuthSequelizeInstances.has(sequelize)) {

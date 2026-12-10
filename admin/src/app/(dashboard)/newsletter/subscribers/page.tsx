@@ -12,6 +12,8 @@ import { ConfirmationDialog } from '@/components/ui/confirmation-dialog';
 import { newsletterService, type SubscriberStatsResponse } from '@/services/newsletter.service';
 import { Modal } from '@/components/ui/modal';
 import { useToast } from '@/contexts/toast-context';
+import { useAuth } from '@/components/auth/auth-provider';
+import { canExportNewsletter, canManageNewsletter } from '@/lib/permissions';
 import { getSafeApiErrorMessage } from '@/utils/api-error';
 import type { AdminSubscriber, SubscriberExportFilters, SubscriberStatus } from '@/types/newsletter';
 
@@ -65,6 +67,9 @@ function sanitizeCsvFilename(filename: string | null): string {
 }
 
 export default function SubscribersPage() {
+  const { hasCapability } = useAuth();
+  const canManage = canManageNewsletter(hasCapability);
+  const canExport = canExportNewsletter(hasCapability);
   const [subscribers, setSubscribers] = useState<AdminSubscriber[]>([]);
   const [stats, setStats] = useState<SubscriberStatsResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -295,12 +300,16 @@ export default function SubscribersPage() {
           description="Manage email subscribers and view consent history."
         />
         <div className="flex gap-2">
-          <Button onClick={() => setIsCreateModalOpen(true)}>
-            Add Subscriber
-          </Button>
-          <Button onClick={handleExport} disabled={exporting} variant="outline">
-            {exporting ? 'Exporting...' : 'Export CSV'}
-          </Button>
+          {canManage && (
+            <Button onClick={() => setIsCreateModalOpen(true)}>
+              Add Subscriber
+            </Button>
+          )}
+          {canExport && (
+            <Button onClick={handleExport} disabled={exporting} variant="outline">
+              {exporting ? 'Exporting...' : 'Export CSV'}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -412,7 +421,7 @@ export default function SubscribersPage() {
                       <Button variant="ghost" size="sm" onClick={() => handleViewSubscriber(sub.id)}>
                         View
                       </Button>
-                      {sub.status === 'pending' && (
+                      {canManage && sub.status === 'pending' && (
                         <Button
                           variant="ghost"
                           size="sm"
@@ -422,7 +431,7 @@ export default function SubscribersPage() {
                           {resendingId === sub.id ? 'Resending…' : 'Resend Verification'}
                         </Button>
                       )}
-                      {sub.status === 'unsubscribed' && (
+                      {canManage && sub.status === 'unsubscribed' && (
                         <Button
                           variant="ghost"
                           size="sm"
@@ -432,7 +441,7 @@ export default function SubscribersPage() {
                           {resubscriptionId === sub.id ? 'Sending…' : 'Send Resubscription Request'}
                         </Button>
                       )}
-                      {['pending', 'subscribed', 'unsubscribed'].includes(sub.status) && (
+                      {canManage && ['pending', 'subscribed', 'unsubscribed'].includes(sub.status) && (
                         <Button
                           variant="ghost"
                           size="sm"

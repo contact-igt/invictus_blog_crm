@@ -1,5 +1,7 @@
 'use client';
 
+import { useAuth } from '@/components/auth/auth-provider';
+import { canManageNewsletter, canSendNewsletter } from '@/lib/permissions';
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { PageHeader } from '@/components/ui/page-header';
@@ -52,11 +54,15 @@ interface StatusNotice {
   message: string;
 }
 
-function buildStatusNotice(campaign: Campaign, workerHealth: WorkerHealthResponse | null, healthRequestFailed: boolean): StatusNotice | null {
+function buildStatusNotice(campaign: Campaign, workerHealth: WorkerHealthResponse | null, healthRequestFailed: boolean, canViewWorkerHealth = true): StatusNotice | null {
   const smtpStatus = workerHealth?.smtp_status ?? 'unknown';
   const smtpBlocked = smtpStatus === 'auth_failed' || smtpStatus === 'unavailable' || smtpStatus === 'not_configured';
 
   if (campaign.status === 'queued') {
+    // The shared worker is platform infrastructure: client users cannot read its health, so never show a perpetual "checking" state.
+    if (!canViewWorkerHealth) {
+      return { tone: 'info', message: 'Campaign is queued. Emails are delivered by the shared newsletter service as soon as it picks them up.' };
+    }
     if (healthRequestFailed) {
       return { tone: 'info', message: 'Worker health check failed temporarily. Campaign delivery status will be retried automatically.' };
     }
@@ -165,6 +171,11 @@ function claimBadge(workerHealth: WorkerHealthResponse | null): { label: string;
 }
 
 export default function CampaignDetailPage() {
+  const { hasCapability, hasPlatformCapability } = useAuth();
+  const canManage = canManageNewsletter(hasCapability);
+  const canSend = canSendNewsletter(hasCapability);
+  // Worker health is platform infrastructure data; client users never request it (the backend would refuse).
+  const canViewWorkerHealth = hasPlatformCapability('platform:clients:read');
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const [campaign, setCampaign] = useState<Campaign | null>(null);
@@ -218,17 +229,17 @@ export default function CampaignDetailPage() {
     // (status notices/badges), so a failure here must never blank out the
     // campaign data that already loaded successfully.
     const [health, diag] = await Promise.allSettled([
-      newsletterService.getWorkerHealth(),
+      canViewWorkerHealth ? newsletterService.getWorkerHealth() : Promise.reject(new Error('worker health not available to this role')),
       newsletterService.getDeliveryDiagnostics(campaignId)
     ]);
     if (health.status === 'fulfilled') {
       setWorkerHealth(health.value);
       setHealthRequestFailures(0);
-    } else {
+    } else if (canViewWorkerHealth) {
       setHealthRequestFailures((count) => count + 1);
     }
     if (diag.status === 'fulfilled') setDiagnostics(diag.value);
-  }, []);
+  }, [canViewWorkerHealth]);
 
   useEffect(() => {
     void Promise.resolve().then(() => loadCampaign());
@@ -423,7 +434,7 @@ export default function CampaignDetailPage() {
 
   const isTerminal = TERMINAL_STATUSES.includes(campaign.status);
   const healthRequestFailed = healthRequestFailures > 0;
-  const notice = buildStatusNotice(campaign, workerHealth, healthRequestFailed);
+  const notice = buildStatusNotice(campaign, workerHealth, healthRequestFailed, canViewWorkerHealth);
   const worker = workerBadge(workerHealth, healthRequestFailed);
   const smtp = smtpBadge(workerHealth);
   const claim = claimBadge(workerHealth);
@@ -481,7 +492,7 @@ export default function CampaignDetailPage() {
       )}
 
       {/* Worker / SMTP health */}
-      {campaign.status !== 'draft' && (
+      {canViewWorkerHealth && campaign.status !== 'draft' && (
         <Card className="p-4">
           <div className="flex flex-wrap items-center gap-x-8 gap-y-3">
             <div className="flex items-center gap-2">
@@ -630,26 +641,26 @@ export default function CampaignDetailPage() {
         <div className="flex gap-3 flex-wrap">
           {campaign.status === 'draft' && (
             <>
-              <Button onClick={() => router.push(`/newsletter/campaigns/new?edit=${campaign.id}`)} variant="outline">Edit Campaign</Button>
-              <Button onClick={() => setShowTestDialog(true)} variant="outline">Send Test Email</Button>
-              <Button onClick={() => setShowQueueDialog(true)}>Queue Campaign</Button>
-              <Button onClick={() => setShowDeleteDialog(true)} variant="destructive">Delete Campaign</Button>
+              {canManage && <Button onClick={() => router.push(`/newsletter/campaigns/new?edit=${campaign.id}`)} variant="outline">Edit Campaign</Button>}
+              {canSend && <Button onClick={() => setShowTestDialog(true)} variant="outline">Send Test Email</Button>}
+              {canSend && <Button onClick={() => setShowQueueDialog(true)}>Queue Campaign</Button>}
+              {canManage && <Button onClick={() => setShowDeleteDialog(true)} variant="destructive">Delete Campaign</Button>}
             </>
           )}
 
-          {['queued', 'sending'].includes(campaign.status) && <Button onClick={() => setShowPauseDialog(true)} disabled={actionLoading}>{actionLoading ? 'Pausing…' : 'Pause Campaign'}</Button>}
-          {campaign.status === 'queued' && <Button onClick={() => setShowCancelDialog(true)} variant="destructive">Cancel Campaign</Button>}
-          {campaign.status === 'paused' && <>
+          {canSend && ['queued', 'sending'].includes(campaign.status) && <Button onClick={() => setShowPauseDialog(true)} disabled={actionLoading}>{actionLoading ? 'Pausing…' : 'Pause Campaign'}</Button>}
+          {canSend && campaign.status === 'queued' && <Button onClick={() => setShowCancelDialog(true)} variant="destructive">Cancel Campaign</Button>}
+          {canSend && campaign.status === 'paused' && <>
             <Button onClick={() => setShowResumeDialog(true)} disabled={actionLoading}>{actionLoading ? 'Resuming…' : 'Resume Campaign'}</Button>
             <Button onClick={() => setShowCancelDialog(true)} variant="destructive">Cancel Campaign</Button>
           </>}
 
-          {(campaign.status === 'failed' || campaign.status === 'partially_failed') && (
+          {canSend && (campaign.status === 'failed' || campaign.status === 'partially_failed') && (
             <Button onClick={() => setShowRetryDialog(true)} variant="outline">
               Retry Failed Deliveries
             </Button>
           )}
-          {['completed', 'partially_failed', 'failed', 'cancelled'].includes(campaign.status) && (
+          {canManage && ['completed', 'partially_failed', 'failed', 'cancelled'].includes(campaign.status) && (
             <Button onClick={() => setShowDeleteDialog(true)} variant="destructive">Delete Campaign</Button>
           )}
         </div>

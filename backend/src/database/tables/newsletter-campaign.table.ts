@@ -12,6 +12,7 @@ export type CampaignStatus = 'draft' | 'queued' | 'sending' | 'paused' | 'comple
 
 export class NewsletterCampaign extends Model<InferAttributes<NewsletterCampaign>, InferCreationAttributes<NewsletterCampaign>> {
   declare id: CreationOptional<string>;
+  declare clientId: CreationOptional<string>;
   declare blogId: string;
   declare blogVersionId: string;
   declare subject: string;
@@ -53,6 +54,7 @@ export function initializeNewsletterCampaignTable(sequelize: Sequelize): typeof 
   NewsletterCampaign.init(
     {
       id: { type: DataTypes.BIGINT.UNSIGNED, autoIncrement: true, primaryKey: true },
+      clientId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: false, field: 'client_id' },
       blogId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: false, field: 'blog_id', references: { model: tableNames.BLOGS, key: 'id' }, onDelete: 'CASCADE', onUpdate: 'CASCADE' },
       blogVersionId: { type: DataTypes.BIGINT.UNSIGNED, allowNull: false, field: 'blog_version_id', references: { model: tableNames.BLOG_VERSIONS, key: 'id' }, onDelete: 'CASCADE', onUpdate: 'CASCADE' },
       subject: { type: DataTypes.STRING(255), allowNull: false },

@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { Inter, Nunito_Sans, Poppins } from 'next/font/google';
 import { AuthProvider } from '@/components/auth/auth-provider';
+import config from '@/lib/config';
 import { ToastProvider } from '@/contexts/toast-context';
 import './globals.css';
 
@@ -9,8 +10,8 @@ const inter = Inter({ subsets: ['latin'], weight: ['400', '500', '600'], variabl
 const nunitoSans = Nunito_Sans({ subsets: ['latin'], weight: ['400', '600', '700'], variable: '--font-admin', display: 'swap' });
 
 export const metadata: Metadata = {
-  title: 'Pixel Eye Blog CMS',
-  description: 'Standalone administration panel for Pixel Eye Blog CMS'
+  title: config.appName,
+  description: 'Multi-client blog and newsletter administration'
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

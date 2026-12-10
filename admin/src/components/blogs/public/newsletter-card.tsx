@@ -2,12 +2,14 @@
 
 import { useState } from 'react';
 import { Mail } from 'lucide-react';
+import { subscribeToPublicNewsletter } from '@/services/public-blog.service';
 
 interface NewsletterCardProps {
+  clientPublicId: string;
   slug?: string;
 }
 
-export function NewsletterCard({ slug }: NewsletterCardProps) {
+export function NewsletterCard({ clientPublicId, slug }: NewsletterCardProps) {
   const [email, setEmail] = useState('');
   const [consent, setConsent] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -33,23 +35,7 @@ export function NewsletterCard({ slug }: NewsletterCardProps) {
       setLoading(true);
       setStatus('idle');
 
-      const res = await fetch('/api/v1/public/newsletter/subscribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email,
-          consent: true,
-          consent_version: 'v1',
-          source: 'blog_detail'
-        }),
-        credentials: 'include'
-      });
-
-      const data = await res.json();
-
-      if (!res.ok) {
-        throw new Error(data.message || 'Failed to subscribe');
-      }
+      await subscribeToPublicNewsletter(clientPublicId, { email, consent: true, consent_version: 'v1', source: 'blog_detail' });
 
       setStatus('success');
       setMessage('Check your inbox to confirm your subscription.');

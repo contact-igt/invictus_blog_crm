@@ -5,7 +5,7 @@ import { ApiError } from '../utils/api-error.js';
 export const corsOptions: CorsOptions = {
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-ID'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-ID', 'X-Workspace-Id'],
   exposedHeaders: ['X-Request-ID', 'Content-Disposition'],
   origin(origin, callback) {
     if (!origin || env.corsOrigins.includes(origin)) {

@@ -17,6 +17,8 @@ import { writeNewsletterAuditSafely } from './newsletter-audit.service.js';
 import { newsletterError, newsletterErrorCodes } from './newsletter-errors.js';
 import { eligibleSubscriberWhere, isEligibleSubscriber } from './newsletter-eligibility.js';
 import { readWorkerHealth } from './newsletter-worker-health.js';
+import { tenantActor } from '../admin/tenant/tenant-actor.js';
+import { getNewsletterTenantConfig, senderMailOptions, tenantBlogUrl } from './newsletter-tenant.service.js';
 
 /**
  * Shared Sequelize `include` used everywhere a campaign response includes its
@@ -63,14 +65,10 @@ const pauseCampaignSchema = z.object({
 
 const deleteCampaignSchema = z.object({ reason: z.string().trim().max(255).optional() }).strict();
 
-function requireAuthenticatedAdmin(request: Request): NonNullable<Request['authenticatedAdmin']> {
-  if (!request.authenticatedAdmin) throw new ApiError(401, 'Authentication is required');
-  return request.authenticatedAdmin;
-}
+const requireAuthenticatedAdmin = tenantActor;
 
-function mailFromAddress(): string {
-  const email = process.env.MAIL_FROM_EMAIL ?? '';
-  return process.env.MAIL_FROM_NAME ? `${process.env.MAIL_FROM_NAME} <${email}>` : email;
+function campaignByPk(id: string | number, clientId: string, options: Record<string, unknown> = {}) {
+  return NewsletterCampaign.findOne({ where: { id, clientId }, ...options });
 }
 
 const listQuerySchema = z.object({
@@ -159,9 +157,10 @@ export function createAdminCampaignController() {
   return {
     async list(request: Request, response: Response, next: NextFunction) {
       try {
+        const { clientId } = tenantActor(request);
         const query = listQuerySchema.parse(request.query);
 
-        const where: any = { deletedAt: null };
+        const where: any = { clientId, deletedAt: null };
         if (query.status) {
           where.status = query.status;
         }
@@ -198,7 +197,8 @@ export function createAdminCampaignController() {
 
     async stats(request: Request, response: Response, next: NextFunction) {
       try {
-        const visible = { deletedAt: null };
+        const { clientId } = tenantActor(request);
+        const visible = { clientId, deletedAt: null };
         const total = await NewsletterCampaign.count({ where: visible });
         const draft = await NewsletterCampaign.count({ where: { ...visible, status: 'draft' } });
         const active = await NewsletterCampaign.count({ where: { ...visible, status: { [Op.in]: ['queued', 'sending', 'paused'] } } });
@@ -219,12 +219,14 @@ export function createAdminCampaignController() {
 
     async create(request: Request, response: Response, next: NextFunction) {
       try {
+        const { clientId } = tenantActor(request);
         const payload = createCampaignSchema.parse(request.body);
         const actor = requireAuthenticatedAdmin(request);
 
         const campaign = await sequelize.transaction(async (t) => {
           // Verify blog exists and is published
-          const blog = await Blog.findByPk(payload.blog_id, {
+          const blog = await Blog.findOne({
+            where: { id: payload.blog_id, clientId },
             include: [{ model: BlogVersion, as: 'currentPublishedVersion' }],
             transaction: t
           });
@@ -238,7 +240,12 @@ export function createAdminCampaignController() {
             throw new ApiError(422, 'No published version found');
           }
 
+          if (String(publishedVersion.clientId) !== String(clientId) || String(publishedVersion.blogId) !== String(payload.blog_id)) {
+            throw new ApiError(422, 'Published version does not belong to this blog');
+          }
+
           const newCampaign = await NewsletterCampaign.create({
+            clientId,
             blogId: payload.blog_id,
             blogVersionId: String(publishedVersion.id),
             subject: payload.subject,
@@ -250,10 +257,11 @@ export function createAdminCampaignController() {
           await writeNewsletterAuditSafely({
             action: 'CAMPAIGN_CREATED',
             adminUserId: actor.id,
+            clientId,
             metadata: { campaign_id: newCampaign.id, subject: payload.subject }
           }, t);
 
-          return NewsletterCampaign.findByPk(newCampaign.id, { include: CAMPAIGN_INCLUDE, transaction: t });
+          return campaignByPk(newCampaign.id, clientId, { include: CAMPAIGN_INCLUDE, transaction: t });
         });
 
         return sendSuccess(response, 'Campaign created', serializeCampaign(campaign!), 201);
@@ -264,12 +272,13 @@ export function createAdminCampaignController() {
 
     async getDetail(request: Request, response: Response, next: NextFunction) {
       try {
+        const { clientId } = tenantActor(request);
         const campaignId = String(request.params.id ?? '').trim();
         if (!campaignId || !/^\d+$/.test(campaignId)) {
           throw new ApiError(400, 'Invalid campaign ID');
         }
 
-        const campaign = await NewsletterCampaign.findByPk(campaignId, {
+        const campaign = await campaignByPk(campaignId, clientId, {
           include: CAMPAIGN_INCLUDE
         });
 
@@ -285,6 +294,7 @@ export function createAdminCampaignController() {
 
     async update(request: Request, response: Response, next: NextFunction) {
       try {
+        const { clientId } = tenantActor(request);
         const campaignId = String(request.params.id ?? '').trim();
         const payload = updateCampaignSchema.parse(request.body);
         const actor = requireAuthenticatedAdmin(request);
@@ -294,7 +304,7 @@ export function createAdminCampaignController() {
         }
 
         const campaign = await sequelize.transaction(async (t) => {
-          const existing = await NewsletterCampaign.findByPk(campaignId, { transaction: t });
+          const existing = await campaignByPk(campaignId, clientId, { transaction: t });
           if (!existing) {
             throw newsletterError(404, 'Campaign not found', newsletterErrorCodes.CAMPAIGN_NOT_FOUND);
           }
@@ -312,10 +322,11 @@ export function createAdminCampaignController() {
           await writeNewsletterAuditSafely({
             action: 'CAMPAIGN_UPDATED',
             adminUserId: actor.id,
+            clientId,
             metadata: { campaign_id: campaignId, changed_fields: Object.keys(payload) }
           }, t);
 
-          return NewsletterCampaign.findByPk(campaignId, { include: CAMPAIGN_INCLUDE, transaction: t });
+          return campaignByPk(campaignId, clientId, { include: CAMPAIGN_INCLUDE, transaction: t });
         });
 
         return sendSuccess(response, 'Campaign updated', serializeCampaign(campaign!));
@@ -326,6 +337,7 @@ export function createAdminCampaignController() {
 
     async sendTest(request: Request, response: Response, next: NextFunction) {
       try {
+        const { clientId } = tenantActor(request);
         const campaignId = String(request.params.id ?? '').trim();
         const payload = sendTestSchema.parse(request.body);
         const actor = requireAuthenticatedAdmin(request);
@@ -334,11 +346,9 @@ export function createAdminCampaignController() {
           throw new ApiError(400, 'Invalid campaign ID');
         }
 
-        if (!isMailConfigured()) {
-          throw newsletterError(503, 'Email service not configured', newsletterErrorCodes.CAMPAIGN_EMAIL_SEND_FAILED);
-        }
+        const config = await getNewsletterTenantConfig(clientId);
 
-        const campaign = await NewsletterCampaign.findByPk(campaignId, { include: CAMPAIGN_INCLUDE });
+        const campaign = await campaignByPk(campaignId, clientId, { include: CAMPAIGN_INCLUDE });
 
         if (!campaign) {
           throw newsletterError(404, 'Campaign not found', newsletterErrorCodes.CAMPAIGN_NOT_FOUND);
@@ -349,12 +359,13 @@ export function createAdminCampaignController() {
         const blogSlug = campaignData.blog?.slug || '';
 
         const emailTemplate = generateCampaignEmail({
+          brand: config.brand,
           campaignSubject: campaignData.subject,
           previewText: campaignData.previewText,
           blogTitle: blogVersionData.title,
           blogExcerpt: blogVersionData.excerpt || '',
           blogSlug,
-          blogUrl: `${process.env.PUBLIC_WEBSITE_URL}/blog/${encodeURIComponent(blogSlug)}`,
+          blogUrl: tenantBlogUrl(config, blogSlug),
           featuredImageUrl: blogVersionData.featuredMedia?.originalUrl ?? campaignData.blog?.featuredMedia?.originalUrl,
           unsubscribeUrl: '#',
           isTest: true
@@ -363,7 +374,7 @@ export function createAdminCampaignController() {
         const transporter = createMailTransporter();
         try {
           await transporter.sendMail({
-            from: mailFromAddress(),
+            ...senderMailOptions(config),
             to: payload.recipient_email,
             subject: emailTemplate.subject,
             html: emailTemplate.htmlBody,
@@ -376,6 +387,7 @@ export function createAdminCampaignController() {
         const auditLogged = await writeNewsletterAuditSafely({
           action: 'CAMPAIGN_TEST_EMAIL_SENT',
           adminUserId: actor.id,
+          clientId,
           metadata: { campaign_id: campaignId, recipient: payload.recipient_email }
         });
 
@@ -409,14 +421,15 @@ export function createAdminCampaignController() {
      */
     async deliveryDiagnostics(request: Request, response: Response, next: NextFunction) {
       try {
+        const { clientId } = tenantActor(request);
         const campaignId = String(request.params.id ?? '').trim();
         if (!campaignId || !/^\d+$/.test(campaignId)) throw new ApiError(400, 'Invalid campaign ID');
 
-        const campaign = await NewsletterCampaign.findByPk(campaignId, { attributes: ['id'] });
+        const campaign = await campaignByPk(campaignId, clientId, { attributes: ['id'] });
         if (!campaign) throw newsletterError(404, 'Campaign not found', newsletterErrorCodes.CAMPAIGN_NOT_FOUND);
 
         const rows = await NewsletterDelivery.findAll({
-          where: { campaignId },
+          where: { clientId, campaignId },
           attributes: ['status', 'processingStartedAt', 'nextAttemptAt', 'lastErrorCode', 'lastErrorMessage', 'updatedAt'],
           raw: true
         }) as any[];
@@ -464,13 +477,15 @@ export function createAdminCampaignController() {
     },
     async queuePreview(request: Request, response: Response, next: NextFunction) {
       try {
+        const { clientId } = tenantActor(request);
         const campaignId = String(request.params.id ?? '').trim();
         if (!campaignId || !/^\d+$/.test(campaignId)) throw new ApiError(400, 'Invalid campaign ID');
-        const campaign = await NewsletterCampaign.findByPk(campaignId, { include: CAMPAIGN_INCLUDE });
+        const campaign = await campaignByPk(campaignId, clientId, { include: CAMPAIGN_INCLUDE });
         if (!campaign) throw newsletterError(404, 'Campaign not found', newsletterErrorCodes.CAMPAIGN_NOT_FOUND);
         const status = campaign.get('status');
         if (status !== 'draft') throw newsletterError(409, 'Only draft campaigns can be previewed for queueing', newsletterErrorCodes.CAMPAIGN_INVALID_STATUS);
         const subscribers = await NewsletterSubscriber.findAll({
+          where: { clientId },
           attributes: ['status', 'deletedAt', 'email', 'normalizedEmail'],
           raw: true
         }) as any[];
@@ -498,6 +513,7 @@ export function createAdminCampaignController() {
     },
     async queue(request: Request, response: Response, next: NextFunction) {
       try {
+        const { clientId } = tenantActor(request);
         const campaignId = String(request.params.id ?? '').trim();
         const actor = requireAuthenticatedAdmin(request);
 
@@ -506,7 +522,7 @@ export function createAdminCampaignController() {
         }
 
         const campaign = await sequelize.transaction(async (t) => {
-          const existing = await NewsletterCampaign.findByPk(campaignId, {
+          const existing = await campaignByPk(campaignId, clientId, {
             transaction: t,
             lock: t.LOCK.UPDATE
           });
@@ -519,16 +535,17 @@ export function createAdminCampaignController() {
           }
 
           const existingDeliveryCount = await NewsletterDelivery.count({
-            where: { campaignId },
+            where: { clientId, campaignId },
             transaction: t
           });
           if (existingDeliveryCount > 0) {
             throw newsletterError(409, 'Campaign has already been queued', newsletterErrorCodes.CAMPAIGN_ALREADY_QUEUED);
           }
 
-          // Get subscribed subscribers
+          // Eligible recipients come only from this client's own subscribers.
+          await getNewsletterTenantConfig(clientId, t); // fail closed without a verified sender identity
           const subscribers = await NewsletterSubscriber.findAll({
-            where: eligibleSubscriberWhere,
+            where: { ...eligibleSubscriberWhere, clientId },
             attributes: ['id', 'status', 'deletedAt', 'email', 'normalizedEmail'],
             transaction: t,
             raw: true
@@ -541,6 +558,7 @@ export function createAdminCampaignController() {
 
           // Create delivery rows
           const deliveries = eligibleSubscribers.map((sub: any) => ({
+            clientId,
             campaignId: campaignId,
             subscriberId: String(sub.id),
             status: 'pending'
@@ -558,6 +576,7 @@ export function createAdminCampaignController() {
           await writeNewsletterAuditSafely({
             action: 'CAMPAIGN_QUEUED',
             adminUserId: actor.id,
+            clientId,
             metadata: { campaign_id: campaignId, recipient_count: eligibleSubscribers.length }
           }, t);
 
@@ -566,7 +585,7 @@ export function createAdminCampaignController() {
           // subscribers.length in two places.
           await reconcileCampaignState(campaignId, { transaction: t, lock: false });
 
-          return NewsletterCampaign.findByPk(campaignId, { include: CAMPAIGN_INCLUDE, transaction: t });
+          return campaignByPk(campaignId, clientId, { include: CAMPAIGN_INCLUDE, transaction: t });
         });
 
         return sendSuccess(response, 'Campaign queued', serializeCampaign(campaign!));
@@ -577,13 +596,14 @@ export function createAdminCampaignController() {
 
     async pause(request: Request, response: Response, next: NextFunction) {
       try {
+        const { clientId } = tenantActor(request);
         const campaignId = String(request.params.id ?? '').trim();
         const payload = pauseCampaignSchema.parse(request.body ?? {});
         const actor = requireAuthenticatedAdmin(request);
         if (!/^\d+$/.test(campaignId)) throw new ApiError(400, 'Invalid campaign ID');
 
         const campaign = await sequelize.transaction(async (t) => {
-          const existing = await NewsletterCampaign.findByPk(campaignId, { transaction: t, lock: t.LOCK.UPDATE });
+          const existing = await campaignByPk(campaignId, clientId, { transaction: t, lock: t.LOCK.UPDATE });
           if (!existing) throw newsletterError(404, 'Campaign not found', newsletterErrorCodes.CAMPAIGN_NOT_FOUND);
           if (!['queued', 'sending'].includes(existing.get('status'))) {
             throw newsletterError(409, 'Only queued or sending Campaigns can be paused.', newsletterErrorCodes.CAMPAIGN_INVALID_PAUSE_STATUS);
@@ -594,9 +614,9 @@ export function createAdminCampaignController() {
             pauseReasonMessage: payload.reason_message ?? null,
             autoPaused: false, resumeAt: null
           }, { transaction: t });
-          await writeNewsletterAuditSafely({ action: 'CAMPAIGN_PAUSED', adminUserId: actor.id, metadata: { campaign_id: campaignId, reason_code: payload.reason_code ?? 'manual_review' } }, t);
+          await writeNewsletterAuditSafely({ action: 'CAMPAIGN_PAUSED', adminUserId: actor.id, clientId, metadata: { campaign_id: campaignId, reason_code: payload.reason_code ?? 'manual_review' } }, t);
           await reconcileCampaignState(campaignId, { transaction: t, lock: false });
-          return NewsletterCampaign.findByPk(campaignId, { include: CAMPAIGN_INCLUDE, transaction: t });
+          return campaignByPk(campaignId, clientId, { include: CAMPAIGN_INCLUDE, transaction: t });
         });
         return sendSuccess(response, 'Campaign paused', serializeCampaign(campaign!));
       } catch (error) { next(error); }
@@ -604,6 +624,7 @@ export function createAdminCampaignController() {
 
     async resume(request: Request, response: Response, next: NextFunction) {
       try {
+        const { clientId } = tenantActor(request);
         const campaignId = String(request.params.id ?? '').trim();
         const actor = requireAuthenticatedAdmin(request);
         if (!/^\d+$/.test(campaignId)) throw new ApiError(400, 'Invalid campaign ID');
@@ -616,23 +637,23 @@ export function createAdminCampaignController() {
         }
 
         const campaign = await sequelize.transaction(async (t) => {
-          const existing = await NewsletterCampaign.findByPk(campaignId, { transaction: t, lock: t.LOCK.UPDATE });
+          const existing = await campaignByPk(campaignId, clientId, { transaction: t, lock: t.LOCK.UPDATE });
           if (!existing) throw newsletterError(404, 'Campaign not found', newsletterErrorCodes.CAMPAIGN_NOT_FOUND);
           if (existing.get('status') !== 'paused') {
             throw newsletterError(409, 'Only paused Campaigns can be resumed.', newsletterErrorCodes.CAMPAIGN_INVALID_RESUME_STATUS);
           }
-          const pendingCount = await NewsletterDelivery.count({ where: { campaignId, status: { [Op.in]: ['pending', 'retry_pending'] } }, transaction: t });
+          const pendingCount = await NewsletterDelivery.count({ where: { clientId, campaignId, status: { [Op.in]: ['pending', 'retry_pending'] } }, transaction: t });
           if (pendingCount === 0) {
             throw newsletterError(409, 'Campaign has no pending or retryable deliveries.', newsletterErrorCodes.CAMPAIGN_INVALID_RESUME_STATUS);
           }
-          const priorOutcomeCount = await NewsletterDelivery.count({ where: { campaignId, status: { [Op.in]: ['sent', 'failed', 'uncertain'] } }, transaction: t });
+          const priorOutcomeCount = await NewsletterDelivery.count({ where: { clientId, campaignId, status: { [Op.in]: ['sent', 'failed', 'uncertain'] } }, transaction: t });
           const resumedStatus = existing.get('startedAt') || priorOutcomeCount > 0 ? 'sending' : 'queued';
           await existing.update({
             status: resumedStatus, pausedAt: null, pausedBy: null, pauseReasonCode: null,
             pauseReasonMessage: null, autoPaused: false, resumeAt: null, completedAt: null
           }, { transaction: t });
-          await writeNewsletterAuditSafely({ action: 'CAMPAIGN_RESUMED', adminUserId: actor.id, metadata: { campaign_id: campaignId, resumed_status: resumedStatus } }, t);
-          return NewsletterCampaign.findByPk(campaignId, { include: CAMPAIGN_INCLUDE, transaction: t });
+          await writeNewsletterAuditSafely({ action: 'CAMPAIGN_RESUMED', adminUserId: actor.id, clientId, metadata: { campaign_id: campaignId, resumed_status: resumedStatus } }, t);
+          return campaignByPk(campaignId, clientId, { include: CAMPAIGN_INCLUDE, transaction: t });
         });
         return sendSuccess(response, 'Campaign resumed', serializeCampaign(campaign!));
       } catch (error) { next(error); }
@@ -640,29 +661,30 @@ export function createAdminCampaignController() {
 
     async delete(request: Request, response: Response, next: NextFunction) {
       try {
+        const { clientId } = tenantActor(request);
         const campaignId = String(request.params.id ?? '').trim();
         const payload = deleteCampaignSchema.parse(request.body ?? {});
         const actor = requireAuthenticatedAdmin(request);
         if (!/^\d+$/.test(campaignId)) throw new ApiError(400, 'Invalid campaign ID');
         const result = await sequelize.transaction(async (t) => {
-          const existing = await NewsletterCampaign.findByPk(campaignId, { transaction: t, lock: t.LOCK.UPDATE });
+          const existing = await campaignByPk(campaignId, clientId, { transaction: t, lock: t.LOCK.UPDATE });
           if (!existing) throw newsletterError(404, 'Campaign not found', newsletterErrorCodes.CAMPAIGN_NOT_FOUND);
           const status = existing.get('status');
           if (['queued', 'sending', 'paused'].includes(status)) {
             throw newsletterError(409, 'Active Campaigns cannot be deleted. Pause and cancel the Campaign first.', newsletterErrorCodes.CAMPAIGN_ACTIVE_DELETE_FORBIDDEN);
           }
           if (status === 'draft') {
-            const deliveryCount = await NewsletterDelivery.count({ where: { campaignId }, transaction: t });
+            const deliveryCount = await NewsletterDelivery.count({ where: { clientId, campaignId }, transaction: t });
             if (deliveryCount > 0) throw newsletterError(409, 'Draft Campaign with delivery history cannot be deleted.', newsletterErrorCodes.CAMPAIGN_ACTIVE_DELETE_FORBIDDEN);
             await existing.destroy({ transaction: t });
-            await writeNewsletterAuditSafely({ action: 'CAMPAIGN_DELETED', adminUserId: actor.id, metadata: { campaign_id: campaignId, deletion_mode: 'hard_delete' } }, t);
+            await writeNewsletterAuditSafely({ action: 'CAMPAIGN_DELETED', adminUserId: actor.id, clientId, metadata: { campaign_id: campaignId, deletion_mode: 'hard_delete' } }, t);
             return { success: true, deletion_mode: 'hard_delete' };
           }
           if (!['completed', 'partially_failed', 'failed', 'cancelled'].includes(status)) {
             throw newsletterError(409, 'Campaign cannot be deleted in its current status.', newsletterErrorCodes.CAMPAIGN_ACTIVE_DELETE_FORBIDDEN);
           }
           await existing.update({ deletedAt: new Date(), deletedBy: actor.id, deleteReason: payload.reason ?? 'admin_delete' }, { transaction: t });
-          await writeNewsletterAuditSafely({ action: 'CAMPAIGN_ARCHIVED', adminUserId: actor.id, metadata: { campaign_id: campaignId, status } }, t);
+          await writeNewsletterAuditSafely({ action: 'CAMPAIGN_ARCHIVED', adminUserId: actor.id, clientId, metadata: { campaign_id: campaignId, status } }, t);
           return { success: true, deletion_mode: 'soft_delete' };
         });
         return sendSuccess(response, 'Campaign deleted', result);
@@ -671,6 +693,7 @@ export function createAdminCampaignController() {
 
     async retryFailed(request: Request, response: Response, next: NextFunction) {
       try {
+        const { clientId } = tenantActor(request);
         const campaignId = String(request.params.id ?? '').trim();
         const actor = requireAuthenticatedAdmin(request);
 
@@ -682,7 +705,7 @@ export function createAdminCampaignController() {
           // Row-locked so two concurrent Retry clicks can't both pass the
           // status check before either commits — the second waits for the
           // first, then sees the post-reconciliation status and is rejected.
-          const existing = await NewsletterCampaign.findByPk(campaignId, {
+          const existing = await campaignByPk(campaignId, clientId, {
             transaction: t,
             lock: t.LOCK.UPDATE
           });
@@ -719,6 +742,7 @@ export function createAdminCampaignController() {
             },
             {
               where: {
+                clientId,
                 campaignId: campaignId,
                 status: 'failed'
               },
@@ -729,12 +753,13 @@ export function createAdminCampaignController() {
           await writeNewsletterAuditSafely({
             action: 'CAMPAIGN_RETRY_FAILED',
             adminUserId: actor.id,
+            clientId,
             metadata: { campaign_id: campaignId, retry_count: Number(retryCount) }
           }, t);
 
           await reconcileCampaignState(campaignId, { transaction: t, lock: false });
 
-          return NewsletterCampaign.findByPk(campaignId, { include: CAMPAIGN_INCLUDE, transaction: t });
+          return campaignByPk(campaignId, clientId, { include: CAMPAIGN_INCLUDE, transaction: t });
         });
 
         return sendSuccess(response, 'Failed deliveries marked for retry', serializeCampaign(campaign!));
@@ -745,6 +770,7 @@ export function createAdminCampaignController() {
 
     async cancel(request: Request, response: Response, next: NextFunction) {
       try {
+        const { clientId } = tenantActor(request);
         const campaignId = String(request.params.id ?? '').trim();
         const actor = requireAuthenticatedAdmin(request);
 
@@ -753,7 +779,7 @@ export function createAdminCampaignController() {
         }
 
         const campaign = await sequelize.transaction(async (t) => {
-          const existing = await NewsletterCampaign.findByPk(campaignId, { transaction: t });
+          const existing = await campaignByPk(campaignId, clientId, { transaction: t });
           if (!existing) {
             throw newsletterError(404, 'Campaign not found', newsletterErrorCodes.CAMPAIGN_NOT_FOUND);
           }
@@ -772,6 +798,7 @@ export function createAdminCampaignController() {
             },
             {
               where: {
+                clientId,
                 campaignId: campaignId,
                 status: { [Op.in]: ['pending', 'retry_pending'] }
               },
@@ -784,6 +811,7 @@ export function createAdminCampaignController() {
           await writeNewsletterAuditSafely({
             action: 'CAMPAIGN_CANCELLED',
             adminUserId: actor.id,
+            clientId,
             metadata: { campaign_id: campaignId, cancelled_delivery_count: Number(cancelCount) }
           }, t);
 
@@ -792,7 +820,7 @@ export function createAdminCampaignController() {
           // from 'cancelled' once it's set.
           await reconcileCampaignState(campaignId, { transaction: t, lock: false });
 
-          return NewsletterCampaign.findByPk(campaignId, { include: CAMPAIGN_INCLUDE, transaction: t });
+          return campaignByPk(campaignId, clientId, { include: CAMPAIGN_INCLUDE, transaction: t });
         });
 
         return sendSuccess(response, 'Campaign cancelled', serializeCampaign(campaign!));

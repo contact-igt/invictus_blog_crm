@@ -4,6 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import CampaignDetailPage from './page';
 import { ToastProvider } from '@/contexts/toast-context';
 
+vi.mock('@/components/auth/auth-provider', async () => {
+  const { withCaps } = await import('@/test/auth-caps');
+  return { useAuth: () => withCaps({ admin: { id: '1', name: 'Admin', role: 'editor' } }, { platform: true }) };
+});
+
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   getCampaign: vi.fn(),
