@@ -19,11 +19,11 @@ const usageSql = `
   FROM blogs
   LEFT JOIN blog_versions AS draft_version ON draft_version.id = blogs.current_draft_version_id
   LEFT JOIN blog_versions AS published_version ON published_version.id = blogs.current_published_version_id
-  WHERE blogs.status <> 'trashed'
+  WHERE blogs.client_id = :clientId AND blogs.status <> 'trashed'
 `;
 
-async function usageFor(templateKey: string): Promise<TemplateUsage> {
-  const rows = await sequelize.query<UsageRow>(usageSql, { replacements: { templateKey }, type: QueryTypes.SELECT });
+async function usageFor(clientId: string, templateKey: string): Promise<TemplateUsage> {
+  const rows = await sequelize.query<UsageRow>(usageSql, { replacements: { clientId, templateKey }, type: QueryTypes.SELECT });
   const usage = rows[0] ?? {};
   return { draft_count: Number(usage.draft_count ?? 0), published_count: Number(usage.published_count ?? 0), total_blog_count: Number(usage.total_blog_count ?? 0) };
 }
@@ -34,15 +34,24 @@ function libraryItem(template: ReturnType<typeof listBlogTemplates>[number], usa
 
 export function createTemplateService() {
   return {
-    async listTemplates() {
-      const templates = listBlogTemplates();
-      const usages = await Promise.all(templates.map((template) => usageFor(template.key)));
-      return { items: templates.map((template, index) => libraryItem(template, usages[index]!)) };
+    /** Public projection: static definitions only. Usage counts describe a tenant's own drafts and are never public. */
+    listPublicTemplates() {
+      return { items: listBlogTemplates().map((template) => ({ ...template, type: 'system' as const, is_editable: false, is_deletable: false })) };
     },
-    async getTemplate(templateKey: string) {
+    getPublicTemplate(templateKey: string) {
       const definition = getBlogTemplatePublicDefinition(templateKey);
       if (!definition) throw new ApiError(404, 'Template was not found');
-      return { ...definition, type: 'system' as const, is_editable: false, is_deletable: false, usage: await usageFor(definition.key) };
+      return { ...definition, type: 'system' as const, is_editable: false, is_deletable: false };
+    },
+    async listTemplates(clientId: string) {
+      const templates = listBlogTemplates();
+      const usages = await Promise.all(templates.map((template) => usageFor(clientId, template.key)));
+      return { items: templates.map((template, index) => libraryItem(template, usages[index]!)) };
+    },
+    async getTemplate(templateKey: string, clientId: string) {
+      const definition = getBlogTemplatePublicDefinition(templateKey);
+      if (!definition) throw new ApiError(404, 'Template was not found');
+      return { ...definition, type: 'system' as const, is_editable: false, is_deletable: false, usage: await usageFor(clientId, definition.key) };
     }
   };
 }

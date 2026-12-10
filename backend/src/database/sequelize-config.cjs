@@ -48,8 +48,25 @@ function testConfig() {
   return { ...shared, host, port: Number(process.env.TEST_DB_PORT || 3306), username: user, password: process.env.TEST_DB_PASSWORD || '', database: name };
 }
 
+// Production-changing sequelize-cli commands (db:migrate, db:migrate:undo, db:seed:all, ...) need explicit, per-command
+// authorization: set ALLOW_PRODUCTION_DB_CHANGES to the exact production database name on that command only, e.g.
+//   ALLOW_PRODUCTION_DB_CHANGES=<database name> APP_STAGE=production npm run db:migrate
+// Never store it in .env. Destructive drops are refused for production outright, with or without authorization.
+function productionConfig() {
+  const command = process.argv.slice(2).find((arg) => /^(db|migration|seed|model):/.test(arg)) || '';
+  if (/^db:(drop|create)$/.test(command) || command === 'db:migrate:undo:all') {
+    throw new Error(`Refusing to run "${command}" against production.`);
+  }
+  if (process.env.ALLOW_PRODUCTION_DB_CHANGES !== selected.DB_NAME) {
+    throw new Error(
+      'Refusing to change the production database without explicit authorization: set ALLOW_PRODUCTION_DB_CHANGES to the production database name for this command only.'
+    );
+  }
+  return shared;
+}
+
 module.exports = {
   development: shared,
   get test() { return testConfig(); },
-  production: shared
+  get production() { return productionConfig(); }
 };

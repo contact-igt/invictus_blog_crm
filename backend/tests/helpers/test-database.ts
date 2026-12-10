@@ -51,7 +51,7 @@ export function configureTestEnvironment(): TestDatabaseConfig {
   }
   process.env.APP_STAGE = 'local';
   // Tests never reach real services: dev credentials loaded from `.env` are blanked, and delivery stays disabled.
-  for (const key of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASSWORD', 'EMAIL_SERVICE', 'EMAIL_USER', 'EMAIL_PASS', 'R2_BUCKET_NAME', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'CLOUDFLARE_ACCOUNT_ID']) process.env[key] = '';
+  for (const key of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASSWORD', 'R2_BUCKET_NAME', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'CLOUDFLARE_ACCOUNT_ID']) process.env[key] = '';
   process.env.ENABLE_NEWSLETTER_DELIVERY = 'false';
   return config;
 }

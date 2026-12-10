@@ -1,9 +1,9 @@
 import { Router } from 'express';
-import { createTemplateController } from './template.controller.js';
+import { createPublicTemplateController } from './template.controller.js';
 
 export function createPublicTemplateRouter(): Router {
   const router = Router();
-  const controller = createTemplateController();
+  const controller = createPublicTemplateController();
 
   router.get('/', controller.list);
   router.get('/:templateKey', controller.detail);

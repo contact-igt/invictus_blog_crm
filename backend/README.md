@@ -1,6 +1,6 @@
-﻿# Pixel Eye Blog Backend
+# Invictus Blog CRM Backend
 
-TypeScript Express API foundation for the Pixel Eye Blog CMS.
+TypeScript Express API for the multi-tenant Invictus Blog CRM. Each client's website, branding, newsletter identity and storage scope come from its tenant record, never from global environment variables.
 
 ## Prerequisites
 
@@ -13,80 +13,46 @@ TypeScript Express API foundation for the Pixel Eye Blog CMS.
 ## Installation and environment
 
 1. Run `npm ci` or `npm install`.
-2. Copy `.env.example` to `.env`.
-3. Configure a development-only MySQL user and database:
+2. Copy `.env.example` to `.env` and replace every placeholder. `.env.example` contains placeholders only.
+3. Create a local MySQL database named `invictus_blog_crm` (`utf8mb4`) and point `LOCAL_DB_*` at it.
 
-```sql
-CREATE DATABASE pixel_eye_blog_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-```
+Never commit `.env`. Real database, JWT, R2, SMTP and Super Admin values belong only in local files or deployment secrets.
 
-Do not use production credentials for local migration or rollback testing. The API authenticates MySQL before listening and exits with a controlled error when it is unavailable.
-The Sequelize CLI uses `DB_TEST_NAME` for test operations so it cannot silently reuse the development database name.
+## Stage-based database selection
 
-Never commit `.env`. Real database, JWT, R2, SMTP and Super Admin values belong only in local/deployment secrets.
+`APP_STAGE` (`local`, `development` or `production`) selects which `<STAGE>_DB_*` block is used (`LOCAL_DB_*`, `DEVELOPMENT_DB_*`, `PRODUCTION_DB_*`), falling back to plain `DB_*`. `NODE_ENV` is derived from the stage; do not set it. Hosted production must set `APP_STAGE=production`.
 
-## Required environment variables
+Production-changing commands are guarded:
 
-Database:
+- `sequelize-cli` commands (`db:migrate`, `db:migrate:undo`, `db:seed:all`) against production refuse to run unless `ALLOW_PRODUCTION_DB_CHANGES` equals the production database name. Set it on that single command only, never in `.env`, e.g. `ALLOW_PRODUCTION_DB_CHANGES=<db name> APP_STAGE=production npm run db:migrate`.
+- `db:drop`, `db:create` and `db:migrate:undo:all` are always refused for production.
+- `db:reset`, `db:truncate:*`, `db:drop:*`, `admin:setup-super-admin` and `admin:reset-password` only run against the local `invictus_blog_crm` database on a loopback host.
 
-```text
-DB_HOST
-DB_PORT
-DB_NAME
-DB_USER
-DB_PASSWORD # may be empty only for local MySQL setups that intentionally have no password
-```
+## Environment variables
 
-Authentication:
+Required in every stage: the selected database block (`*_DB_HOST/PORT/NAME/USER`), `JWT_ACCESS_SECRET` (32+ characters).
 
-```text
-JWT_ACCESS_SECRET
-JWT_ACCESS_EXPIRES_IN
-JWT_ISSUER
-JWT_AUDIENCE
-REFRESH_TOKEN_EXPIRES_IN_DAYS
-AUTH_MAX_FAILED_ATTEMPTS
-AUTH_LOCK_MINUTES
-AUTH_SESSION_HISTORY_RETENTION_DAYS
-AUTH_MAX_ACTIVE_SESSIONS_PER_USER
-```
+Additionally required in production: `DB_PASSWORD` (via `PRODUCTION_DB_PASSWORD`), `ADMIN_FRONTEND_URL` (https), `CORS_ORIGINS` (admin origins only; client websites are allowed on `/public/*` from their registered `website_url` / `public_host`), `NEWSLETTER_HASH_SECRET` and `FEEDBACK_VISITOR_HASH_SECRET` (each 32+ characters, not a placeholder, no default).
 
-Initial Super Admin seeder:
+Sections of `.env` (see `.env.example`):
 
-```text
-INITIAL_SUPER_ADMIN_NAME
-INITIAL_SUPER_ADMIN_EMAIL
-INITIAL_SUPER_ADMIN_PASSWORD
-```
+| Section | Variables |
+|---|---|
+| Application | `APP_STAGE`, `PORT`, `API_PREFIX`, `APP_VERSION` |
+| Local / production database | `LOCAL_DB_*`, `PRODUCTION_DB_*` |
+| Authentication | `JWT_ACCESS_SECRET`, `JWT_ACCESS_EXPIRES_IN`, `JWT_ISSUER`, `JWT_AUDIENCE`, `REFRESH_COOKIE_NAME`, `REFRESH_TOKEN_EXPIRES_IN_DAYS`, `AUTH_MAX_FAILED_ATTEMPTS`, `AUTH_LOCK_MINUTES`, `AUTH_SESSION_HISTORY_RETENTION_DAYS`, `AUTH_MAX_ACTIVE_SESSIONS_PER_USER` |
+| Super Admin setup | `INITIAL_SUPER_ADMIN_NAME`, `INITIAL_SUPER_ADMIN_EMAIL`, `INITIAL_SUPER_ADMIN_PASSWORD` (read by the seeder and setup scripts only, never by the server; remove from hosted runtime after setup) |
+| CORS | `ADMIN_FRONTEND_URL`, `CORS_ORIGINS` |
+| Rate limits / proxy | `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX`, `PUBLIC_READ_RATE_LIMIT_MAX`, `PUBLIC_WRITE_RATE_LIMIT_MAX`, `TRUST_PROXY_HOPS` (0 locally; the real hop count, usually 1, behind a hosting proxy) |
+| Cloudflare R2 | `CLOUDFLARE_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, `R2_REGION`, `R2_ENDPOINT`, `R2_PUBLIC_BASE_URL`, `R2_MAX_FILE_SIZE_MB`, `R2_ALLOWED_IMAGE_TYPES` |
+| SMTP | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM_EMAIL` (shared platform mailbox; each client supplies its own display name and reply-to) |
+| Newsletters | `ENABLE_NEWSLETTER_DELIVERY` (true on the worker service only), `NEWSLETTER_HASH_SECRET`, `FEEDBACK_VISITOR_HASH_SECRET`, `NEWSLETTER_VERIFICATION_TOKEN_TTL_HOURS`, `NEWSLETTER_VERIFICATION_RESEND_COOLDOWN_MINUTES`, `NEWSLETTER_STALE_DELIVERY_MINUTES`, `NEWSLETTER_WORKER_*`, `NEWSLETTER_AUTO_PAUSE_*`, `NEWSLETTER_RATE_LIMIT_PAUSE_SECONDS`, `NEWSLETTER_MAX_ATTEMPTS`, `NEWSLETTER_RETRY_BASE_DELAY_SECONDS` |
+| Media safety | `ENABLE_MEDIA_DESTRUCTIVE_JOBS` (keep `false` unless purging trashed media) |
+| Logging | `LOG_LEVEL` |
 
-Cloudflare R2:
+Optional with defaults, not in `.env`: `DB_LOGGING`, `SMTP_*_TIMEOUT_MS`, `MEDIA_TRASH_RETENTION_DAYS`, `MEDIA_TRASH_PURGE_BATCH_SIZE`.
 
-```text
-CLOUDFLARE_ACCOUNT_ID
-R2_ACCESS_KEY_ID
-R2_SECRET_ACCESS_KEY
-R2_BUCKET_NAME
-R2_REGION
-R2_ENDPOINT
-R2_PUBLIC_BASE_URL
-R2_OBJECT_PREFIX
-R2_MAX_FILE_SIZE_MB
-R2_ALLOWED_IMAGE_TYPES
-```
-
-SMTP:
-
-```text
-SMTP_HOST
-SMTP_PORT
-SMTP_SECURE
-SMTP_USER
-SMTP_PASSWORD
-MAIL_FROM_NAME
-MAIL_FROM_EMAIL
-```
-
-`EMAIL_SERVICE`, `EMAIL_USER`, and `EMAIL_PASS` are accepted as local aliases for `SMTP_HOST`, `SMTP_USER`, and `SMTP_PASSWORD`, but `SMTP_*` is the preferred deployment contract.
+Removed and not to be restored: `PUBLIC_WEBSITE_URL`, `MAIL_FROM_NAME`, `R2_OBJECT_PREFIX`, `EMAIL_SERVICE`/`EMAIL_USER`/`EMAIL_PASS`, `ENABLE_TENANT_LEGACY_ROUTES`.
 
 ## Development commands
 

@@ -36,7 +36,6 @@ vi.mock('../src/config/environment.js', () => ({
     NEWSLETTER_RETRY_BASE_DELAY_SECONDS: 60,
     NEWSLETTER_WORKER_CONCURRENCY: 2,
     NEWSLETTER_WORKER_POLL_INTERVAL_MS: 10_000,
-    PUBLIC_WEBSITE_URL: 'https://www.example.com',
     MAIL_FROM_EMAIL: 'newsletter@example.com'
   }
 }));

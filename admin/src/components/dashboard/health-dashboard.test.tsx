@@ -13,7 +13,7 @@ describe('HealthDashboard', () => {
   it('renders backend health data', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({ success: true, message: 'ready', data: { service: 'pixel-eye-blog-backend', database: 'connected', environment: 'test', version: '0.1.0', response_time_ms: 4.2, timestamp: new Date().toISOString() } })
+      json: async () => ({ success: true, message: 'ready', data: { service: 'invictus-blog-crm-backend', database: 'connected', environment: 'test', version: '0.1.0', response_time_ms: 4.2, timestamp: new Date().toISOString() } })
     }));
     render(<HealthDashboard />);
     expect(screen.getByText('System dashboard')).toBeInTheDocument();
@@ -34,7 +34,7 @@ describe('HealthDashboard', () => {
       .mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ success: true, message: 'ready', data: { service: 'pixel-eye-blog-backend', database: 'connected', environment: 'test', version: '0.1.0', response_time_ms: 3.1, timestamp: new Date().toISOString() } })
+        json: async () => ({ success: true, message: 'ready', data: { service: 'invictus-blog-crm-backend', database: 'connected', environment: 'test', version: '0.1.0', response_time_ms: 3.1, timestamp: new Date().toISOString() } })
       });
     vi.stubGlobal('fetch', fetchMock);
     render(<HealthDashboard />);

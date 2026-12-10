@@ -22,14 +22,18 @@ function getRequestHostname(request: Request): string {
 }
 
 function getVisitorCookieOptions(request: Request): CookieOptions {
+  // The calling website is whichever client origin made the request; compare it with the API host, not a global URL.
   let sameSite: CookieOptions['sameSite'] = 'lax';
-  try {
-    const website = new URL(env.PUBLIC_WEBSITE_URL);
-    const requestHostname = getRequestHostname(request);
-    const isSameSite = website.hostname === requestHostname || isLocalHostname(website.hostname) || isLocalHostname(requestHostname);
-    sameSite = isSameSite ? 'lax' : env.NODE_ENV === 'production' ? 'none' : 'lax';
-  } catch {
-    sameSite = 'lax';
+  const origin = request.get('origin');
+  if (origin) {
+    try {
+      const callerHostname = new URL(origin).hostname;
+      const requestHostname = getRequestHostname(request);
+      const isSameSite = callerHostname === requestHostname || isLocalHostname(callerHostname) || isLocalHostname(requestHostname);
+      sameSite = isSameSite ? 'lax' : env.NODE_ENV === 'production' ? 'none' : 'lax';
+    } catch {
+      sameSite = 'lax';
+    }
   }
 
   return {

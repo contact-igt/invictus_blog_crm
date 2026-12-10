@@ -6,7 +6,7 @@ export function createHealthService(databaseCheck: DatabaseCheck) {
   return {
     liveness() {
       return {
-        service: 'pixel-eye-blog-backend',
+        service: 'invictus-blog-crm-backend',
         status: 'running' as const,
         environment: env.NODE_ENV,
         version: env.APP_VERSION,
@@ -17,7 +17,7 @@ export function createHealthService(databaseCheck: DatabaseCheck) {
       const startedAt = performance.now();
       await databaseCheck();
       return {
-        service: 'pixel-eye-blog-backend',
+        service: 'invictus-blog-crm-backend',
         database: 'connected' as const,
         environment: env.NODE_ENV,
         version: env.APP_VERSION,

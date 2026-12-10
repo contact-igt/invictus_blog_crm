@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import { env } from '../../config/environment.js';
 import { sendSuccess } from '../../utils/api-response.js';
 import { ApiError } from '../../utils/api-error.js';
 import { NewsletterSubscriber } from './newsletter-subscriber.model.js';
@@ -33,8 +34,8 @@ const createSubscriberSchema = z.object({
   consent_note: z.string().max(500).optional()
 }).strict();
 
-const NEWSLETTER_VERIFICATION_TTL_HOURS = parseInt(process.env.NEWSLETTER_VERIFICATION_TOKEN_TTL_HOURS || '24', 10);
-const NEWSLETTER_RESEND_COOLDOWN_MINUTES = parseInt(process.env.NEWSLETTER_VERIFICATION_RESEND_COOLDOWN_MINUTES || '5', 10);
+const NEWSLETTER_VERIFICATION_TTL_HOURS = env.NEWSLETTER_VERIFICATION_TOKEN_TTL_HOURS;
+const NEWSLETTER_RESEND_COOLDOWN_MINUTES = env.NEWSLETTER_VERIFICATION_RESEND_COOLDOWN_MINUTES;
 type SubscriberListQuery = z.infer<typeof listQuerySchema>;
 type CsvCellValue = string | number | boolean | Date | null | undefined;
 type SubscriberExportRecord = {

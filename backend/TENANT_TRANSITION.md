@@ -1,6 +1,6 @@
 # Phase 1 tenant transition
 
-Legacy content, media, blog, template, newsletter, and settings routes are fail-closed while `ENABLE_TENANT_LEGACY_ROUTES=false`. Phase 2 must derive a validated `client_id` from authenticated membership or an explicitly selected Super Admin workspace, add that scope to every read and write, and validate cross-record ownership before each relationship write.
+Legacy content, media, blog, template, newsletter, and settings routes were fail-closed during the transition (the former `ENABLE_TENANT_LEGACY_ROUTES` flag has been removed). Phase 2 must derive a validated `client_id` from authenticated membership or an explicitly selected Super Admin workspace, add that scope to every read and write, and validate cross-record ownership before each relationship write.
 
 `media_assets.client_id` is now the internal tenant foreign key. The former browser field named `client_id` is renamed to `upload_idempotency_key`; it is only an optional idempotency value and must never select a tenant. The frontend must stop sending `client_id` for upload ownership. Public settings must return only `publicTenantSettingKeys`; secrets never belong in `system_settings` public responses.
 

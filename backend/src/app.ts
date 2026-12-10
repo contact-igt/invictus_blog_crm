@@ -11,7 +11,7 @@ import { errorHandler } from './middlewares/error-handler.js';
 import { notFound } from './middlewares/not-found.js';
 import { requestId } from './middlewares/request-id.js';
 import { requestLogger } from './middlewares/request-logger.js';
-import { createRateLimiter } from './middlewares/rate-limit.js';
+import { createPublicReadRateLimiter, createPublicWriteRateLimiter, createRateLimiter } from './middlewares/rate-limit.js';
 import { createApiRouter } from './routes/index.js';
 import type { DatabaseCheck } from './modules/health/health.service.js';
 
@@ -34,9 +34,13 @@ export function createApp(
 
   const app = express();
   app.disable('x-powered-by');
+  // Only the configured number of trusted proxy hops may supply the client IP; arbitrary X-Forwarded-For is ignored.
+  app.set('trust proxy', env.TRUST_PROXY_HOPS);
   app.use(requestId);
   app.use(requestLogger);
   app.use(helmet());
+  app.use(createPublicReadRateLimiter());
+  app.use(createPublicWriteRateLimiter());
   app.use(cors(corsOptions));
   app.use(compression());
   app.use(express.json({ limit: '1mb' }));

@@ -44,7 +44,7 @@ export const logger = pino({
     ],
     censor: '[REDACTED]'
   },
-  base: { service: 'pixel-eye-blog-backend' },
+  base: { service: 'invictus-blog-crm-backend' },
   timestamp: pino.stdTimeFunctions.isoTime
 }, developmentTransport);
 

@@ -32,7 +32,6 @@ async function start(): Promise<void> {
     PORT: String(API_PORT),
     NODE_ENV: 'development',
     ADMIN_FRONTEND_URL: FRONTEND_ORIGIN,
-    PUBLIC_WEBSITE_URL: FRONTEND_ORIGIN,
     CORS_ORIGINS: FRONTEND_ORIGIN,
     REFRESH_COOKIE_NAME: 'pe_refresh_token_isolated',
     JWT_ACCESS_SECRET: secret(48),
@@ -42,7 +41,6 @@ async function start(): Promise<void> {
     NEWSLETTER_HASH_SECRET: secret(),
     ENABLE_NEWSLETTER_DELIVERY: 'false',
     ENABLE_MEDIA_DESTRUCTIVE_JOBS: 'false',
-    ENABLE_TENANT_LEGACY_ROUTES: 'false',
     LOG_LEVEL: 'warn'
   });
 
