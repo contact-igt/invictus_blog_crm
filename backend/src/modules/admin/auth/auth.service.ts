@@ -1,5 +1,6 @@
 ﻿import { randomUUID } from 'node:crypto';
 import { Op } from 'sequelize';
+import { sequelize } from '../../../config/database.js';
 import { env } from '../../../config/environment.js';
 import { ApiError } from '../../../utils/api-error.js';
 import { AdminSession, AdminUser, type AdminUserRole } from '../../auth/index.js';
@@ -43,6 +44,26 @@ function toSafeAdmin(adminUser: AdminUser, sessionId: string): AuthenticatedAdmi
     sessionId,
     passwordChangeRequired: adminUser.passwordChangedAt === null
   };
+}
+
+/**
+ * How long a just-rotated refresh token is still honoured. A browser can legitimately present the previous token again
+ * right after a rotation (page reloaded while the refresh was in flight, two tabs, a lost response). Within this window the
+ * request continues from the successor session instead of being treated as token theft.
+ */
+export const REFRESH_ROTATION_GRACE_MS = 30_000;
+
+export type PresentedRefreshState = 'active' | 'grace' | 'revoked';
+
+export function classifyPresentedRefreshSession(
+  presented: { revokedAt: Date | null; replacedBySessionId: unknown },
+  successor: { revokedAt: Date | null; expiresAt: Date } | null,
+  now: Date
+): PresentedRefreshState {
+  if (!presented.revokedAt) return 'active';
+  const rotatedRecently = Boolean(presented.replacedBySessionId) && now.getTime() - presented.revokedAt.getTime() <= REFRESH_ROTATION_GRACE_MS;
+  const successorUsable = Boolean(successor) && !successor!.revokedAt && successor!.expiresAt > now;
+  return rotatedRecently && successorUsable ? 'grace' : 'revoked';
 }
 
 function buildTokenResponse(input: TokenPairInput) {
@@ -145,53 +166,79 @@ export function createAuthService() {
     async refresh(input: RefreshInput, context: AuthRequestContext = {}) {
       if (!input.refresh_token) throw new ApiError(401, 'Refresh token is required');
       const tokenHash = hashRefreshToken(input.refresh_token);
-      const session = await AdminSession.findOne({ where: { refreshTokenHash: tokenHash }, include: [{ model: AdminUser, as: 'adminUser' }] });
-      if (!session) {
+
+      // Rotation is serialised on the presented session row. Two requests carrying the same cookie (two tabs, a reload that
+      // interrupted an earlier refresh, a retry after a lost response) therefore never both rotate it independently.
+      const outcome = await sequelize.transaction(async (transaction) => {
+        const presented = await AdminSession.findOne({ where: { refreshTokenHash: tokenHash }, transaction, lock: transaction.LOCK.UPDATE });
+        if (!presented) return { kind: 'missing' as const };
+
+        let current = presented;
+        let graceReuse = false;
+        const now = new Date();
+        let successor: AdminSession | null = null;
+        if (presented.revokedAt && presented.replacedBySessionId) {
+          successor = await AdminSession.findOne({ where: { id: presented.replacedBySessionId }, transaction, lock: transaction.LOCK.UPDATE });
+        }
+        const state = classifyPresentedRefreshSession(presented, successor, now);
+        if (state === 'revoked') return { kind: 'revoked' as const, session: presented };
+        if (state === 'grace') {
+          current = successor!;
+          graceReuse = true;
+        }
+        if (current.expiresAt <= now) {
+          await current.update({ revokedAt: now }, { transaction });
+          return { kind: 'expired' as const, session: current };
+        }
+        const adminUser = await AdminUser.findByPk(current.adminUserId, { transaction });
+        if (!adminUser || adminUser.status !== 'active') return { kind: 'inactive' as const, session: current };
+
+        // A refresh can only carry a workspace forward if it is still authorized right now.
+        const workspaceCheck = await revalidateWorkspaceClientId(adminUser, current.clientId ? String(current.clientId) : null, String(current.id));
+        const refreshToken = generateRefreshToken();
+        const sessionFamilyId = current.sessionFamilyId ?? randomUUID();
+        const replacement = await AdminSession.create({
+          adminUserId: current.adminUserId,
+          clientId: workspaceCheck.clientId,
+          sessionFamilyId,
+          refreshTokenHash: hashRefreshToken(refreshToken),
+          expiresAt: getRefreshTokenExpiry(env.REFRESH_TOKEN_EXPIRES_IN_DAYS),
+          revokedAt: null,
+          replacedBySessionId: null,
+          parentSessionId: current.id,
+          ipHash: hashRequestValue(context.ip) ?? current.ipHash,
+          userAgent: context.userAgent?.slice(0, 500) ?? current.userAgent,
+          lastUsedAt: new Date()
+        }, { transaction });
+        await current.update({ revokedAt: now, replacedBySessionId: replacement.id, lastUsedAt: now }, { transaction });
+        return { kind: 'rotated' as const, current, adminUser, workspaceCheck, refreshToken, sessionFamilyId, replacement, graceReuse };
+      });
+
+      if (outcome.kind === 'missing') {
         await audit('AUTH_REFRESH_REJECTED', context, null, { reason: 'missing_session' });
         throw new ApiError(401, 'Refresh token is invalid');
       }
-      if (session.revokedAt) {
-        await revokeSessionFamily(session);
-        await audit('AUTH_REFRESH_REJECTED', context, String(session.adminUserId), {
-          reason: 'revoked_session',
-          suspected_reuse: true
-        });
+      if (outcome.kind === 'revoked') {
+        // Re-presenting a rotated token outside the grace window is treated as possible theft: end the whole family.
+        await revokeSessionFamily(outcome.session);
+        await audit('AUTH_REFRESH_REJECTED', context, String(outcome.session.adminUserId), { reason: 'revoked_session', suspected_reuse: true });
         throw new ApiError(401, 'Refresh token has been revoked');
       }
-      if (session.expiresAt <= new Date()) {
-        await session.update({ revokedAt: new Date() });
-        await audit('AUTH_REFRESH_REJECTED', context, String(session.adminUserId), { reason: 'expired_session' });
+      if (outcome.kind === 'expired') {
+        await audit('AUTH_REFRESH_REJECTED', context, String(outcome.session.adminUserId), { reason: 'expired_session' });
         throw new ApiError(401, 'Refresh token has expired');
       }
-      if (!session.adminUser || session.adminUser.status !== 'active') {
-        await audit('AUTH_REFRESH_REJECTED', context, String(session.adminUserId), { reason: 'inactive_admin' });
+      if (outcome.kind === 'inactive') {
+        await audit('AUTH_REFRESH_REJECTED', context, String(outcome.session.adminUserId), { reason: 'inactive_admin' });
         throw new ApiError(403, 'Admin account is not active');
       }
 
-      // A refresh can only carry a workspace forward if it is still authorized right now.
-      const workspaceCheck = await revalidateWorkspaceClientId(session.adminUser, session.clientId ? String(session.clientId) : null, String(session.id));
+      const { current, adminUser, workspaceCheck, refreshToken, sessionFamilyId, replacement, graceReuse } = outcome;
       if (workspaceCheck.dropped) {
-        await audit('AUTH_WORKSPACE_REVALIDATION_FAILED', context, String(session.adminUserId), { previous_client_id: String(session.clientId) }, String(session.clientId));
+        await audit('AUTH_WORKSPACE_REVALIDATION_FAILED', context, String(current.adminUserId), { previous_client_id: String(current.clientId) }, String(current.clientId));
       }
-
-      const refreshToken = generateRefreshToken();
-      const sessionFamilyId = session.sessionFamilyId ?? randomUUID();
-      const replacement = await AdminSession.create({
-        adminUserId: session.adminUserId,
-        clientId: workspaceCheck.clientId,
-        sessionFamilyId,
-        refreshTokenHash: hashRefreshToken(refreshToken),
-        expiresAt: getRefreshTokenExpiry(env.REFRESH_TOKEN_EXPIRES_IN_DAYS),
-        revokedAt: null,
-        replacedBySessionId: null,
-        parentSessionId: session.id,
-        ipHash: hashRequestValue(context.ip) ?? session.ipHash,
-        userAgent: context.userAgent?.slice(0, 500) ?? session.userAgent,
-        lastUsedAt: new Date()
-      });
-      await session.update({ revokedAt: new Date(), replacedBySessionId: replacement.id, lastUsedAt: new Date() });
-      await audit('AUTH_REFRESH_SUCCESS', context, String(session.adminUserId), { session_id: String(replacement.id), session_family_id: sessionFamilyId, parent_session_id: String(session.id) }, workspaceCheck.clientId);
-      return buildTokenResponse({ adminUser: session.adminUser, session: replacement, refreshToken, workspace: await describeWorkspaceState(session.adminUser, replacement) });
+      await audit('AUTH_REFRESH_SUCCESS', context, String(current.adminUserId), { session_id: String(replacement.id), session_family_id: sessionFamilyId, parent_session_id: String(current.id), grace_reuse: graceReuse }, workspaceCheck.clientId);
+      return buildTokenResponse({ adminUser, session: replacement, refreshToken, workspace: await describeWorkspaceState(adminUser, replacement) });
     },
 
     async logout(sessionId: string, context: AuthRequestContext = {}) {

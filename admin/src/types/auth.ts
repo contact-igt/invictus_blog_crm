@@ -77,4 +77,5 @@ export interface ApiResponse<T> {
   request_id?: string;
 }
 
-export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated';
+/** 'unavailable': the session could not be checked (network/server problem). The session is NOT considered ended. */
+export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated' | 'unavailable';

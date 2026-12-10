@@ -8,6 +8,7 @@ import {
   type Sequelize
 } from 'sequelize';
 import { tableNames } from '../table-names.js';
+import { resolveMediaPublicUrl } from '../../services/integrations/cloudflare.service.js';
 import type { AdminUser } from './admin-users.table.js';
 
 export type MediaProvider = 'cloudflare_r2' | 'cloudflare_images';
@@ -82,8 +83,25 @@ export function initializeMediaAssetTable(sequelize: Sequelize): typeof MediaAss
       provider: { type: DataTypes.STRING(40), allowNull: false, defaultValue: 'cloudflare_r2' },
       providerAssetId: { type: DataTypes.STRING(255), allowNull: true, field: 'provider_asset_id' },
       originalObjectKey: { type: DataTypes.STRING(1024), allowNull: true, field: 'original_object_key' },
-      variantsJson: { type: DataTypes.JSON, allowNull: true, field: 'variants_json' },
-      originalUrl: { type: DataTypes.STRING(2048), allowNull: true, field: 'original_url' },
+      variantsJson: {
+        type: DataTypes.JSON,
+        allowNull: true,
+        field: 'variants_json',
+        // Public URLs are always presented on the current R2_PUBLIC_BASE_URL (see resolveMediaPublicUrl); stored keys are untouched.
+        get() {
+          const stored = this.getDataValue('variantsJson') as Record<string, { url?: string }> | null;
+          if (!stored || typeof stored !== 'object') return stored;
+          return Object.fromEntries(Object.entries(stored).map(([name, variant]) => [name, variant && typeof variant === 'object' && variant.url ? { ...variant, url: resolveMediaPublicUrl(variant.url) } : variant])) as never;
+        }
+      },
+      originalUrl: {
+        type: DataTypes.STRING(2048),
+        allowNull: true,
+        field: 'original_url',
+        get() {
+          return resolveMediaPublicUrl(this.getDataValue('originalUrl')) as string | null;
+        }
+      },
       purpose: { type: DataTypes.STRING(40), allowNull: false },
       originalFileName: { type: DataTypes.STRING(255), allowNull: true, field: 'original_file_name' },
       originalFilename: { type: DataTypes.STRING(255), allowNull: false, field: 'original_filename' },

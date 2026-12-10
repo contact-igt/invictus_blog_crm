@@ -114,11 +114,66 @@ export function createR2Client(config: R2Configuration = assertR2Configuration()
   return new S3Client(clientConfig);
 }
 
-/** Server-generated, tenant-namespaced key: clients/{client_public_id}/media/{media_id}/{variant}.webp. Never built from browser input. */
-export function generateR2ObjectKey(clientPublicId: string, mediaId: string = randomUUID(), variant: R2VariantName = 'original'): string {
-  if (!/^[a-f0-9-]{36}$/i.test(clientPublicId)) throw new ApiError(400, 'Client public ID is invalid');
-  if (!/^[a-f0-9-]{36}$/i.test(mediaId)) throw new ApiError(400, 'Media object ID is invalid');
-  return `clients/${clientPublicId.toLowerCase()}/media/${mediaId}/${variant}.webp`;
+const CLIENT_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const UUID_PATTERN = /^[a-f0-9-]{36}$/i;
+
+export interface R2ClientIdentity {
+  /** Immutable registered client slug (lowercase letters, digits, single hyphens). */
+  slug: string;
+  /** Immutable public UUID of the client. */
+  publicId: string;
+}
+
+/**
+ * Readable, immutable per-client storage folder: clients/{client_slug}--{client_public_id}.
+ * Both parts come from the verified tenant context (never from the browser) and are the immutable client record values,
+ * so renaming the company's display name never moves or breaks existing objects. Slugs allow single hyphens only, so the
+ * "--" separator is unambiguous. The folder needs no manual creation: object storage creates the prefix on first upload.
+ */
+export function buildClientStoragePrefix(client: R2ClientIdentity): string {
+  if (typeof client.slug !== 'string' || client.slug.length < 2 || client.slug.length > 63 || !CLIENT_SLUG_PATTERN.test(client.slug)) {
+    throw new ApiError(400, 'Client slug is invalid');
+  }
+  if (!UUID_PATTERN.test(client.publicId)) throw new ApiError(400, 'Client public ID is invalid');
+  return `clients/${client.slug}--${client.publicId.toLowerCase()}`;
+}
+
+/** Server-generated key: clients/{client_slug}--{client_public_id}/media/{media_id}/{variant}.webp. Never built from browser input. */
+export function generateR2ObjectKey(client: R2ClientIdentity, mediaId: string = randomUUID(), variant: R2VariantName = 'original'): string {
+  if (!UUID_PATTERN.test(mediaId)) throw new ApiError(400, 'Media object ID is invalid');
+  return `${buildClientStoragePrefix(client)}/media/${mediaId}/${variant}.webp`;
+}
+
+/**
+ * Whether a stored object key may be managed by this client. Keys in the shared clients/ namespace must carry the client's
+ * own public UUID (current clients/{slug}--{uuid}/ layout or the earlier clients/{uuid}/ layout). Keys outside that namespace
+ * are legacy objects, which stay governed by the tenant-scoped database record that references them.
+ */
+export function isObjectKeyOwnedByClient(key: string, clientPublicId: string): boolean {
+  if (!key.startsWith('clients/')) return true;
+  const folder = key.split('/')[1] ?? '';
+  const id = clientPublicId.toLowerCase();
+  return folder === id || folder.endsWith(`--${id}`);
+}
+
+/**
+ * Returns a stored media URL on the CURRENT public base (R2_PUBLIC_BASE_URL). Stored URLs are only a snapshot taken at upload
+ * time; the object key (the URL path) is the durable identity. If the public media domain later changes (r2.dev -> custom
+ * domain), every existing image keeps working without rewriting database rows. Unconfigured base or unparseable values are
+ * returned unchanged.
+ */
+export function resolveMediaPublicUrl<T extends string | null | undefined>(storedUrl: T): T | string {
+  if (!storedUrl) return storedUrl;
+  const base = env.R2_PUBLIC_BASE_URL.trim();
+  if (!base) return storedUrl;
+  try {
+    const stored = new URL(storedUrl);
+    const current = new URL(base);
+    if (stored.origin === current.origin) return storedUrl;
+    return `${base.replace(/\/+$/, '')}${stored.pathname}`;
+  } catch {
+    return storedUrl;
+  }
 }
 
 export function buildR2PublicUrl(objectKey: string): string {

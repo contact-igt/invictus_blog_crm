@@ -58,7 +58,7 @@ export function createMediaController(
         const asset = await service.uploadMediaAsset({
           file: request.file,
           body: { ...body, uploaded_by: actor.id },
-          client: { id: actor.clientId, publicId: actor.clientPublicId }
+          client: { id: actor.clientId, publicId: actor.clientPublicId, slug: actor.clientSlug }
         });
         await auditWriter({
           action: 'MEDIA_ASSET_UPLOADED',

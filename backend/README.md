@@ -54,6 +54,16 @@ Optional with defaults, not in `.env`: `DB_LOGGING`, `SMTP_*_TIMEOUT_MS`, `MEDIA
 
 Removed and not to be restored: `PUBLIC_WEBSITE_URL`, `MAIL_FROM_NAME`, `R2_OBJECT_PREFIX`, `EMAIL_SERVICE`/`EMAIL_USER`/`EMAIL_PASS`, `ENABLE_TENANT_LEGACY_ROUTES`.
 
+## Media storage (Cloudflare R2)
+
+All clients share one bucket (`R2_BUCKET_NAME`). The backend generates every key from the verified tenant context:
+
+```text
+clients/{client_slug}--{client_public_id}/media/{media_id}/{variant}.webp
+```
+
+The slug and public UUID are immutable client-record values, so changing a company's display name never moves or breaks media. The folder appears on the first upload; nothing is created manually. Logos, favicons, featured images, blog content images and template media are all media assets uploaded through the same service. Existing assets keep the keys and URLs stored on their records (earlier `clients/{public_id}/...` keys remain valid). There is no per-client R2 variable. `R2_PUBLIC_BASE_URL` must be the public domain of the bucket named in `R2_BUCKET_NAME`.
+
 ## Development commands
 
 ```text
