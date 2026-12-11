@@ -8,7 +8,7 @@ import {
   waitForActiveProcessingToFinish,
   WORKER_INSTANCE_ID
 } from './workers/newsletter-delivery.worker.js';
-import { initializeNewsletterModels } from './database/models/index.js';
+import { initializeNewsletterModels, initializeTenantModels } from './database/models/index.js';
 import { initializeNewsletterAssociations, initializeBlogAssociations } from './database/associations/index.js';
 import { isMailConfigured, verifyMailConnection, classifySmtpError } from './services/integrations/mail.service.js';
 import {
@@ -93,6 +93,8 @@ async function start(): Promise<void> {
       return;
     }
     logger.info({ workerInstanceId: WORKER_INSTANCE_ID }, 'Newsletter Worker starting');
+    // Client + SystemSetting are read per delivery (sender/website/brand config); without them findByPk fails on an uninitialized model.
+    initializeTenantModels();
     initializeNewsletterModels();
     initializeNewsletterAssociations();
     initializeBlogAssociations();

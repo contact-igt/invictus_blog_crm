@@ -6,6 +6,7 @@ import { getPublicBlogBySlug } from '@/services/public-blog.service';
 import { TemplatePreviewRenderer } from '@/components/blogs/templates/template-preview-renderer';
 import { FeedbackWidget } from '@/components/blogs/public/feedback-widget';
 import { NewsletterCard } from '@/components/blogs/public/newsletter-card';
+import { resolvePublishedEngagement } from '@/lib/published-engagement';
 import type { BlogDetail } from '@/types/blog';
 
 export default function PublicBlogPage({ params }: { params: Promise<{ clientPublicId: string; slug: string }> }) {
@@ -65,6 +66,7 @@ export default function PublicBlogPage({ params }: { params: Promise<{ clientPub
 
   const templateKey = publishedVersion.template_key || 'template_1';
   const templateVersion = publishedVersion.template_version || 1;
+  const engagement = resolvePublishedEngagement(templateKey, templateVersion, publishedVersion.blocks_json, publishedVersion.template_config_json);
 
   return (
     <PublicBrandFrame clientPublicId={clientPublicId}>
@@ -83,13 +85,17 @@ export default function PublicBlogPage({ params }: { params: Promise<{ clientPub
         updatedAt={blog.updated_at}
       />
 
-      <div className="mt-12 pt-8 border-t border-gray-200">
-        <FeedbackWidget clientPublicId={clientPublicId} slug={slug} />
-      </div>
+      {engagement.feedback ? (
+        <div className="mt-12 pt-8 border-t border-gray-200">
+          <FeedbackWidget clientPublicId={clientPublicId} slug={slug} />
+        </div>
+      ) : null}
 
-      <div className="mt-8">
-        <NewsletterCard clientPublicId={clientPublicId} slug={slug} />
-      </div>
+      {engagement.newsletter ? (
+        <div className="mt-8">
+          <NewsletterCard clientPublicId={clientPublicId} slug={slug} />
+        </div>
+      ) : null}
     </article>
     </PublicBrandFrame>
   );

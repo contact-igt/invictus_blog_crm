@@ -93,8 +93,29 @@ export function senderMailOptions(config: NewsletterTenantConfig) {
   return { from: senderAddress(config), ...(config.replyTo ? { replyTo: config.replyTo } : {}) };
 }
 
+const BLOG_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/**
+ * Public article link for e-mails: {tenant website_url}/blog/{slug}.
+ *
+ * The client's own website is the public home of its articles and resolves the tenant itself, so no client identifier
+ * belongs in the path. The base is always the website_url of the tenant that owns the campaign (never a global or default
+ * site). website_url may carry a path prefix; any query/fragment on it is dropped. The slug must be plain kebab-case (what
+ * the CRM stores) and is still percent-encoded. The CRM's internal public-preview route (/blog/{clientPublicId}/{slug} on
+ * the admin app) is a different route and is not produced here.
+ */
 export function tenantBlogUrl(config: NewsletterTenantConfig, slug: string): string {
-  return `${config.websiteUrl}/blog/${encodeURIComponent(config.clientPublicId)}/${encodeURIComponent(slug)}`;
+  const cleanSlug = typeof slug === 'string' ? slug.trim() : '';
+  if (!BLOG_SLUG_PATTERN.test(cleanSlug)) throw new Error('Cannot build an article link: invalid blog slug');
+  let base: URL;
+  try {
+    base = new URL(config.websiteUrl);
+  } catch {
+    throw new Error('Cannot build an article link: invalid website URL');
+  }
+  if (base.protocol !== 'https:' && base.protocol !== 'http:') throw new Error('Cannot build an article link: invalid website URL');
+  const prefix = base.pathname.replace(/\/+$/, '');
+  return `${base.origin}${prefix}/blog/${encodeURIComponent(cleanSlug)}`;
 }
 
 export function tenantLink(config: NewsletterTenantConfig, path: string, token: string): string {

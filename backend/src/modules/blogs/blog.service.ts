@@ -320,6 +320,49 @@ function serializePublicBlog(blog: any, mediaMap?: Map<string | number, any>) {
   };
 }
 
+// Listing-card image variants kept in the summary view (the full variant map also carries 'original' and 'avatar' renditions).
+const SUMMARY_VARIANTS = ['thumbnail', 'card', 'content', 'hero'] as const;
+
+function summaryMedia(media: any) {
+  const full = mediaSummary(media);
+  if (!full) return null;
+  const variants: Record<string, { url: string; width?: number; height?: number }> = {};
+  for (const name of SUMMARY_VARIANTS) {
+    const variant = (full.variants as Record<string, any> | null)?.[name];
+    if (variant?.url) variants[name] = { url: variant.url, ...(variant.width ? { width: variant.width } : {}), ...(variant.height ? { height: variant.height } : {}) };
+  }
+  return { id: full.id, original_url: full.original_url, variants, alt_text: full.alt_text, status: full.status };
+}
+
+/**
+ * Lightweight public listing item (GET /blogs?view=summary). Deliberately has no published_version: no content_html,
+ * content_json, blocks_json, template configuration or SEO payload. Use the detail endpoint for those.
+ */
+function serializePublicBlogSummary(blog: any) {
+  const data = plain(blog);
+  const published = data.currentPublishedVersion ?? data.current_published_version;
+  return {
+    id: String(data.id),
+    title: published?.title ?? '',
+    slug: data.slug,
+    excerpt: published?.excerpt ?? null,
+    status: data.status,
+    featured_media: plain(data.featuredMedia)?.status === 'active' ? summaryMedia(data.featuredMedia) : null,
+    author: data.author ? { id: String(plain(data.author).id), name: plain(data.author).name } : null,
+    published_at: data.publishedAt ?? data.published_at ?? null,
+    updated_at: data.updatedAt ?? data.updated_at
+  };
+}
+
+// Only the columns a listing card needs. The version's long text columns (content_html / content_json / blocks_json /
+// template_config_json) are never selected, so they are not read from the database or transferred to the API process.
+export const SUMMARY_BLOG_ATTRIBUTES = ['id', 'clientId', 'slug', 'status', 'authorId', 'featuredMediaId', 'currentPublishedVersionId', 'publishedAt', 'createdAt', 'updatedAt'];
+function includeBlogSummary() { return [
+  { model: BlogVersion, as: 'currentPublishedVersion', attributes: ['id', 'blogId', 'title', 'excerpt'], required: false },
+  { model: AdminUser, as: 'author', attributes: ['id', 'name'], required: false },
+  { model: MediaAsset, as: 'featuredMedia', attributes: ['id', 'originalUrl', 'variantsJson', 'altText', 'status'], required: false }
+]; }
+
 function pagination(page: number, limit: number, totalItems: number) { const totalPages = Math.ceil(totalItems / limit); return { page, limit, total_items: totalItems, total_pages: totalPages, has_next_page: page < totalPages, has_previous_page: page > 1 }; }
 function includeBlog() { return [
   { model: BlogVersion, as: 'currentDraftVersion', required: false },
@@ -733,7 +776,8 @@ export function createBlogService() {
 
     async listPublicBlogs(rawQuery: unknown, clientId: string) {
       const query = publicBlogListQuerySchema.parse(rawQuery);
-      const include = includeBlog();
+      const summary = query.view === 'summary';
+      const include = summary ? includeBlogSummary() : includeBlog();
       const where: Record<string | symbol, unknown> = { clientId, status: 'published' };
       if (query.search) {
         const like = `%${query.search.replace(/[%_\\]/g, '\\$&')}%`;
@@ -750,6 +794,7 @@ export function createBlogService() {
       const result = await Blog.findAndCountAll({
         where,
         include,
+        ...(summary ? { attributes: SUMMARY_BLOG_ATTRIBUTES } : {}),
         subQuery: false,
         limit: query.limit,
         offset: (query.page - 1) * query.limit,
@@ -757,11 +802,14 @@ export function createBlogService() {
         distinct: true
       });
 
+      const totalItems = Array.isArray(result.count) ? result.count.length : result.count;
+      if (summary) {
+        return { items: result.rows.map((blog) => serializePublicBlogSummary(blog)), pagination: pagination(query.page, query.limit, totalItems) };
+      }
       const mediaMap = await buildMediaMapForBlogs(result.rows, clientId, undefined, true);
-
       return {
         items: result.rows.map((blog) => serializePublicBlog(blog, mediaMap)),
-        pagination: pagination(query.page, query.limit, Array.isArray(result.count) ? result.count.length : result.count)
+        pagination: pagination(query.page, query.limit, totalItems)
       };
     }
   };
